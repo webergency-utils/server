@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { Writable } from 'node:stream';
 import net from 'node:net';
 import { serializeCookie, ServerResponse } from '../src/core/types.js';
 import { Server } from '../src/server.js';
@@ -783,42 +784,43 @@ describe( 'NodeAdapter Host validation, target validation, and upgrade socket fa
     function makeFakeRes()
     {
         const headers = new Map<string, any>();
-        let endedBody: any;
+        const chunks: Buffer[] = [];
         let resolveEnd!: () => void;
         const ended = new Promise<void>( resolve =>
         {
             resolveEnd = resolve;
         });
 
-        const res: any = Object.assign( new EventEmitter(), {
-            statusCode    : 200,
-            headersSent   : false,
-            destroyed     : false,
-            writableEnded : false,
-            finished      : false,
-            setHeader( k: string, v: any )
+        const res: any = new Writable({
+            write( chunk, _encoding, callback )
             {
-                headers.set( k.toLowerCase(), v );
-            },
-            end( body?: any )
-            {
-                endedBody = body;
-                res.writableEnded = true;
-                res.finished = true;
-                resolveEnd();
-            },
-            destroy()
-            {
-                res.destroyed = true;
-                resolveEnd();
+                chunks.push( Buffer.isBuffer( chunk ) ? chunk : Buffer.from( String( chunk )));
+                callback();
             }
+        });
+
+        res.statusCode = 200;
+        res.headersSent = false;
+        res.finished = false;
+        res.setHeader = ( k: string, v: any ) =>
+        {
+            headers.set( k.toLowerCase(), v );
+        };
+        res.on( 'finish', () =>
+        {
+            res.finished = true;
+            resolveEnd();
+        });
+        res.on( 'close', () =>
+        {
+            resolveEnd();
         });
 
         return {
             res,
             headers,
             ended,
-            getBody : () => endedBody
+            getBody : () => Buffer.concat( chunks ).toString( 'utf8' )
         };
     }
 

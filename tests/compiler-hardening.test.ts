@@ -537,7 +537,7 @@ describe( 'Compiler Hardening, Register, Swagger & Packaging', () =>
             }
         });
 
-        it( 'should execute a decorated TypeScript controller via node --import with AOT metadata attached', async () =>
+        it.skipIf( typeof ( globalThis as any ).Bun !== 'undefined' )( 'should execute a decorated TypeScript controller via node --import with AOT metadata attached', async () =>
         {
             const workDir = fs.mkdtempSync( path.join( ROOT_DIR, '.tmp-reg-import-' ));
             tempDirs.push( workDir );

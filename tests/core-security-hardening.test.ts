@@ -266,12 +266,12 @@ describe( 'Core Security, Lifecycle, WS, Microservice & typechecker@0.12.0 Harde
             try
             {
                 await server.start();
-                const addr = server.nodeServer.address() as net.AddressInfo;
+                const port = server.port!;
 
                 const received = await new Promise<string>(( resolve ) =>
                 {
                     let data = '';
-                    const req = http.get({ host : '127.0.0.1', port : addr.port, path : '/sse-err' }, ( res ) =>
+                    const req = http.get({ host : '127.0.0.1', port, path : '/sse-err' }, ( res ) =>
                     {
                         res.on( 'data', ( c ) => { data += c.toString() });
                         res.on( 'end', () => resolve( data ));
@@ -1007,52 +1007,71 @@ describe( 'Core Security, Lifecycle, WS, Microservice & typechecker@0.12.0 Harde
 
             // BunAdapter early message buffering
             let bunWebsocketConfig: any;
-            ( globalThis as any ).Bun = {
-                serve : ( opts: any ) =>
+            const serveMock = ( opts: any ) =>
+            {
+                bunWebsocketConfig = opts.websocket;
+
+                return { stop : vi.fn() };
+            };
+            const hadBun = typeof ( globalThis as any ).Bun !== 'undefined';
+            const serveSpy = hadBun
+                ? vi.spyOn(( globalThis as any ).Bun, 'serve' ).mockImplementation( serveMock as any )
+                : undefined;
+
+            if( !hadBun )
+            {
+                ( globalThis as any ).Bun = { serve : serveMock };
+            }
+
+            try
+            {
+                const registry = new ApplicationRegistry();
+                registry.registerEndpoint({
+                    controller   : 'WsC',
+                    methodName   : 'ws',
+                    httpMethod   : 'WS',
+                    path         : '/ws',
+                    params       : [],
+                    guards       : [],
+                    interceptors : [],
+                    meta         : {}
+                });
+                let capturedBunWs: any;
+                vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(( _m, conn ) => { capturedBunWs = conn });
+
+                const bunAdapter = new BunAdapter();
+                await runWithRegistry( registry, () => bunAdapter.listen( 0, async () => new Response( 'ok' )));
+
+                const fakeBunWs = {
+                    data : {
+                        metadata : { meta : {} },
+                        params   : {},
+                        query    : {},
+                        headers  : new Headers(),
+                        request  : new Request( 'http://localhost/ws' ),
+                        emitter  : new EventEmitter()
+                    },
+                    send  : vi.fn(),
+                    close : vi.fn(),
+                    ping  : vi.fn()
+                };
+                bunWebsocketConfig.open( fakeBunWs );
+                bunWebsocketConfig.message( fakeBunWs, 'early-bun' );
+
+                const bunMsgs: any[] = [];
+                capturedBunWs.on( 'message', ( m: any ) => bunMsgs.push( m ));
+                capturedBunWs.flushBufferedMessages();
+                expect( bunMsgs ).toEqual([ 'early-bun' ]);
+            }
+            finally
+            {
+                serveSpy?.mockRestore();
+
+                if( !hadBun )
                 {
-                    bunWebsocketConfig = opts.websocket;
-
-                    return { stop : vi.fn() };
+                    delete ( globalThis as any ).Bun;
                 }
-            };
-            const registry = new ApplicationRegistry();
-            registry.registerEndpoint({
-                controller   : 'WsC',
-                methodName   : 'ws',
-                httpMethod   : 'WS',
-                path         : '/ws',
-                params       : [],
-                guards       : [],
-                interceptors : [],
-                meta         : {}
-            });
-            let capturedBunWs: any;
-            vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(( _m, conn ) => { capturedBunWs = conn });
-
-            const bunAdapter = new BunAdapter();
-            await runWithRegistry( registry, () => bunAdapter.listen( 0, async () => new Response( 'ok' )));
-
-            const fakeBunWs = {
-                data : {
-                    metadata : { meta : {} },
-                    params   : {},
-                    query    : {},
-                    headers  : new Headers(),
-                    request  : new Request( 'http://localhost/ws' ),
-                    emitter  : new EventEmitter()
-                },
-                send  : vi.fn(),
-                close : vi.fn(),
-                ping  : vi.fn()
-            };
-            bunWebsocketConfig.open( fakeBunWs );
-            bunWebsocketConfig.message( fakeBunWs, 'early-bun' );
-
-            const bunMsgs: any[] = [];
-            capturedBunWs.on( 'message', ( m: any ) => bunMsgs.push( m ));
-            capturedBunWs.flushBufferedMessages();
-            expect( bunMsgs ).toEqual([ 'early-bun' ]);
-            delete ( globalThis as any ).Bun;
+            }
         });
 
         it( 'should clean up WS requestInstances if socket closes during async setup and handle throw null in executeWs', async () =>
