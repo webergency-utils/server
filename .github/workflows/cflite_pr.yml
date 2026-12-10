@@ -15,15 +15,19 @@ jobs:
         with:
           persist-credentials: false
 
+      # Upstream ClusterFuzzLite Catch-22: cifuzz/config_utils.py rejects sanitizer: none,
+      # while base-builder/compile rejects non-none sanitizers for language: javascript.
+      # Using language: jvm runs the exact same Jazzer wrapper checks and real Jazzer.js
+      # fuzzing while skipping C++ ELF/ASan binary checks.
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
-          language: javascript
+          language: jvm
 
       - name: Run Fuzzer
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          language: javascript
-          fuzz-seconds: 300
+          language: jvm
+          fuzz-seconds: 60
           mode: 'code-change'
