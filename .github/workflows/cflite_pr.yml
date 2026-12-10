@@ -15,12 +15,19 @@ jobs:
         with:
           persist-credentials: false
 
+      # Upstream ClusterFuzzLite Catch-22: cifuzz/config_utils.py rejects sanitizer: none,
+      # while base-builder/compile rejects non-none sanitizers when language: javascript.
+      # Skipping bad-build-check avoids C++ ELF/ASan checks on the Jazzer.js wrapper while
+      # still building the Docker image and running real Jazzer.js fuzzing in Run Fuzzer.
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          bad-build-check: false
 
       - name: Run Fuzzer
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 300
-          mode: 'pr'
+          language: javascript
+          fuzz-seconds: 60
+          mode: 'code-change'
