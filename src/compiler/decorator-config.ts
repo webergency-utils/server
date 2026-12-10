@@ -45,6 +45,19 @@ export function parseExpression( expr: ts.Expression, sourceFile: ts.SourceFile 
         return Number( expr.text );
     }
 
+    if( ts.isPrefixUnaryExpression( expr ) && ts.isNumericLiteral( expr.operand ))
+    {
+        if( expr.operator === ts.SyntaxKind.MinusToken )
+        {
+            return -Number( expr.operand.text );
+        }
+
+        if( expr.operator === ts.SyntaxKind.PlusToken )
+        {
+            return Number( expr.operand.text );
+        }
+    }
+
     if( expr.kind === ts.SyntaxKind.TrueKeyword ) 
     {
         return true;
@@ -80,6 +93,10 @@ export function parseExpression( expr: ts.Expression, sourceFile: ts.SourceFile 
             {
                 const key = ts.isIdentifier( prop.name ) || ts.isStringLiteral( prop.name ) ? prop.name.text : prop.name.getText( sourceFile );
                 obj[key] = parseExpression( prop.initializer, sourceFile );
+            }
+            else if( ts.isShorthandPropertyAssignment( prop ))
+            {
+                obj[prop.name.text] = { __raw_code__ : prop.name.text };
             }
         }
 

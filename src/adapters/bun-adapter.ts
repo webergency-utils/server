@@ -8,6 +8,8 @@ import { resolveBodyLimit } from '../helpers/request-reader.js';
 import { resolveMultipartTotalLimit } from '../helpers/file-upload.js';
 import { getModuleMeta } from '../core/symbols.js';
 
+const MAX_BUFFERED_WS_MESSAGES = 32;
+
 function resolveEndpointModuleFiles( ep: any, registry?: any ): any
 {
     if( ep?.files && typeof ep.files === 'object' )
@@ -179,6 +181,7 @@ export class BunAdapter implements ServerAdapter
                 {
                     const { metadata, params, query, headers, request } = ws.data;
                     const connection = new BunServerWebSocket( ws, headers, params, query, metadata.meta?.wsOptions );
+                    ws.data.connection = connection;
                     RequestProcessor.runWs( metadata, connection, request );
                 },
                 message( ws: any, msg: any )
@@ -191,7 +194,15 @@ export class BunAdapter implements ServerAdapter
 
                         return;
                     }
-                    ws.data.emitter.emit( 'message', msg );
+
+                    if( ws.data.connection )
+                    {
+                        ws.data.connection.handleMessage( msg );
+                    }
+                    else
+                    {
+                        ws.data.emitter.emit( 'message', msg );
+                    }
                 },
                 pong( ws: any )
                 {
@@ -315,6 +326,9 @@ export class BunAdapter implements ServerAdapter
 class BunServerWebSocket
 {
     private readonly heartbeat : WsHeartbeat;
+    private bufferedMessages   : any[] = [];
+    private setupComplete      = false;
+    private closed             = false;
 
     constructor(
         private ws: any,
@@ -331,17 +345,72 @@ class BunServerWebSocket
         this.heartbeat.start();
 
         this.ws.data.emitter.on( 'pong', () => this.heartbeat.pong());
-        this.ws.data.emitter.on( 'close', () => this.heartbeat.stop());
-        this.ws.data.emitter.on( 'error', () => this.heartbeat.stop());
+        this.ws.data.emitter.on( 'close', () =>
+        {
+            this.closed = true;
+            this.bufferedMessages = [];
+            this.heartbeat.stop();
+        });
+        this.ws.data.emitter.on( 'error', () =>
+        {
+            this.heartbeat.stop();
+        });
+    }
+
+    public handleMessage( msg: any ): void
+    {
+        if( this.closed ){ return }
+
+        if( !this.setupComplete && this.ws.data.emitter.listenerCount( 'message' ) === 0 )
+        {
+            if( this.bufferedMessages.length < MAX_BUFFERED_WS_MESSAGES )
+            {
+                this.bufferedMessages.push( msg );
+            }
+
+            return;
+        }
+
+        this.ws.data.emitter.emit( 'message', msg );
+    }
+
+    public flushBufferedMessages(): void
+    {
+        this.setupComplete = true;
+
+        if( this.closed || this.bufferedMessages.length === 0 )
+        {
+            this.bufferedMessages = [];
+
+            return;
+        }
+
+        const pending = this.bufferedMessages.splice( 0 );
+
+        if( this.ws.data.emitter.listenerCount( 'message' ) === 0 )
+        {
+            return;
+        }
+
+        for( const msg of pending )
+        {
+            if( this.closed ){ break }
+
+            this.ws.data.emitter.emit( 'message', msg );
+        }
     }
 
     send( data: any )
     {
+        if( this.closed ){ return }
+
         this.ws.send( data );
     }
 
     close( code?: number, reason?: string )
     {
+        this.closed = true;
+        this.bufferedMessages = [];
         this.heartbeat.stop();
         this.ws.close( code, reason !== undefined ? truncateWsReason( reason ) : undefined );
     }
@@ -349,6 +418,11 @@ class BunServerWebSocket
     on( event: string, cb: Function )
     {
         this.ws.data.emitter.on( event, cb as any );
+
+        if( event === 'message' && this.bufferedMessages.length > 0 && !this.setupComplete )
+        {
+            queueMicrotask(() => this.flushBufferedMessages());
+        }
     }
 
     off( event: string, cb: Function )

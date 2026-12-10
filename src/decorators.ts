@@ -13,8 +13,10 @@ export { UploadedFile } from './helpers/file-upload.js';
 export { MultipartPayload, type MultipartValue, type MultipartFieldValue } from './helpers/multipart.js';
 export type { BodyHashOptions, HasherInput, BodyHashEncoding, HasherInstance, HasherConstructor, HasherFactory } from './helpers/body-hash.js';
 
+/** Paren-free parameter decorator that injects the current {@link ServerRequest}. */
 export const Request = ( target: any, key: string | symbol, idx: number ) => {};
 export const Context = ( target: any, key: string | symbol, idx: number ) => {};
+/** Paren-free parameter decorator that injects the mutable `ServerResponse` builder. */
 export const Response = ( target: any, key: string | symbol, idx: number ) => {};
 export const Headers = ( target: any, key: string | symbol, idx: number ) => {};
 export const Ip = ( target: any, key: string | symbol, idx: number ) => {};
@@ -28,6 +30,10 @@ export const Cookies = ( target: any, key: string | symbol, idx: number ) => {};
 /**
  * PARAMETER DECORATORS (Hybrid - Parentheses optional)
  */
+/**
+ * Parameter decorator (paren-free or `@Body(mode?)`) that parses and validates the request body.
+ * Defaults to `'strip'` under AOT compilation; pass `'strict'` to reject undeclared properties.
+ */
 export function Body( target: any, key: string | symbol, idx: number ): void;
 export function Body( mode?: 'strict' | 'strip' ): ParameterDecorator;
 export function Body( arg1: any, arg2?: any, arg3?: any ): any 
@@ -37,6 +43,10 @@ export function Body( arg1: any, arg2?: any, arg3?: any ): any
     return ( target: any, key: string | symbol, idx: number ) => {}; 
 }
 
+/**
+ * Parameter decorator (paren-free or `@Query(name?, mode?)`) that extracts and validates
+ * the full query object or a single named query parameter.
+ */
 export function Query( target: any, key: string | symbol, idx: number ): void;
 export function Query( name?: string, mode?: 'strict' | 'strip' ): ParameterDecorator;
 export function Query( arg1: any, arg2?: any, arg3?: any ): any 
@@ -65,6 +75,7 @@ export function BodyHash( hasher: HasherInput, options?: BodyHashOptions ): Para
     return ( target: any, key: string | symbol | undefined, idx: number ) => {};
 }
 
+/** Parameter decorator that extracts a named route parameter (e.g. `:id`) from the URL path. */
 export const Param = ( name: string ): ParameterDecorator => ( target: any, key: string | symbol | undefined, idx: number ) => {};
 export const Header = ( name: string ): ParameterDecorator => ( target: any, key: string | symbol | undefined, idx: number ) => {};
 export const Cookie = ( name: string ): ParameterDecorator => ( target: any, key: string | symbol | undefined, idx: number ) => {};
@@ -125,8 +136,18 @@ export interface ControllerOptions {
     scope? : Scope
 }
 
-export function Controller( prefixOrOptions?: string | ControllerOptions ): ClassDecorator 
+/** Class decorator that registers a controller with an optional base route path and DI {@link Scope}. */
+export function Controller( target: Function ): void;
+export function Controller( prefixOrOptions?: string | ControllerOptions ): ClassDecorator;
+export function Controller( prefixOrOptions?: string | ControllerOptions | Function ): any 
 {
+    if( typeof prefixOrOptions === 'function' )
+    {
+        prefixOrOptions.prototype.prefix = '';
+
+        return;
+    }
+
     return ( target: any ) => 
     {
         let prefix = '';
@@ -151,19 +172,27 @@ export function Controller( prefixOrOptions?: string | ControllerOptions ): Clas
 }
 
 export interface WsOptions {
-    pingInterval? : number
-    pingTimeout?  : number
-    maxPayload?   : number
+    pingInterval?    : number
+    pingTimeout?     : number
+    maxPayload?      : number
+    maxBackpressure? : number
 }
 
+/** Binds a controller method to HTTP `GET` requests at `path`. */
 export function Get( path: string = '' ): MethodDecorator { return () => {} }
+/** Binds a controller method to HTTP `POST` requests at `path`. */
 export function Post( path: string = '' ): MethodDecorator { return () => {} }
+/** Binds a controller method to HTTP `PUT` requests at `path`. */
 export function Put( path: string = '' ): MethodDecorator { return () => {} }
+/** Binds a controller method to HTTP `DELETE` requests at `path`. */
 export function Delete( path: string = '' ): MethodDecorator { return () => {} }
+/** Binds a controller method to HTTP `PATCH` requests at `path`. */
 export function Patch( path: string = '' ): MethodDecorator { return () => {} }
+/** Binds a controller method to HTTP `HEAD` requests at `path`. */
 export function Head( path: string = '' ): MethodDecorator { return () => {} }
 /** Handles non-preflight OPTIONS only; genuine CORS preflight is always answered by the framework. */
 export function Options( path: string = '' ): MethodDecorator { return () => {} }
+/** Binds a controller method to all standard HTTP methods at `path`. */
 export function All( path: string = '' ): MethodDecorator { return () => {} }
 export function Ws( path: string = '', options?: WsOptions ): MethodDecorator { return () => {} }
 export function Sse( path: string = '' ): MethodDecorator { return () => {} }
@@ -228,6 +257,7 @@ export function SetMetadata<K = any, V = any>( key: K, value: V ): any
 
 export type ClassConstructor = new ( ...args: any[]) => any;
 
+/** Class or method decorator that attaches a {@link Guard} class (with optional arguments) to run before the handler. */
 export function Protect( guard: ClassConstructor, ...params: any[]): any { return () => {} }
 export function OverrideProtect( guard: ClassConstructor, ...params: any[]): any { return () => {} }
 export function Unprotect( target: Function ): void;
@@ -255,6 +285,7 @@ export function Unprotect( ...args: any[]): any
         return descriptor;
     };
 }
+/** Class or method decorator that attaches an {@link Interceptor} class wrapping endpoint execution. */
 export function Intercept( interceptor: ClassConstructor, ...params: any[]): any { return () => {} }
 export function OverrideIntercept( interceptor: ClassConstructor, ...params: any[]): any { return () => {} }
 export function Unintercept( target: Function ): void;
@@ -283,6 +314,7 @@ export function Unintercept( ...args: any[]): any
     };
 }
 export function ResponseMode( mode: 'strict' | 'relaxed' | 'strip' ): any { return () => {} }
+/** Class or method decorator that attaches one or more `Middleware` classes to run before endpoint execution. */
 export function Use( ...middlewares: MiddlewareClass[]): any { return () => {} }
 export function OverrideUse( ...middlewares: MiddlewareClass[]): any { return () => {} }
 export function Unuse( target: Function ): void;
@@ -320,6 +352,7 @@ export interface CorsOptions {
     maxAge?         : number | false
 }
 
+/** Class or method decorator that configures CORS policy (merged over `ServerOptions.cors`; `null`/`false` disables). */
 export function Cors( config?: CorsOptions | boolean | string | null ): any { return () => {} }
 
 /**
@@ -348,7 +381,7 @@ export interface SecurityOptions {
     maxBodySize?         : string | number | false
     timeout?             : number
     /**
-     * Per-process, keyed by `path:ip`. `fixed` (default) can permit up to 2x `max` across a
+     * Per-process, keyed by `method:path:ip`. `fixed` (default) can permit up to 2x `max` across a
      * window boundary; `sliding` weights the previous window to smooth that out.
      */
     rateLimit?           : { max : number, window? : string | number, strategy? : 'fixed' | 'sliding' }
@@ -370,11 +403,12 @@ export interface SecurityOptions {
     corp?                         : boolean | 'same-origin' | 'same-site' | 'cross-origin'
     /**
      * `true` denies camera, microphone, and geolocation. An object maps a feature to its
-     * allowlist, e.g. `{ camera: [], geolocation: ["'self'"] }`.
+     * allowlist, e.g. `{ camera: [], geolocation: ['self'] }`.
      */
     permissionsPolicy?            : boolean | string | Record<string, string | string[]>
 }
 
+/** Class or method decorator that configures security headers and request gates (merged over `ServerOptions.security`). */
 export function Security( config?: SecurityOptions | boolean ): any { return () => {} }
 
 /**

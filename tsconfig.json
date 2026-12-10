@@ -14,10 +14,7 @@
     "experimentalDecorators": true,
     "emitDecoratorMetadata": false,
     "ignoreDeprecations": "6.0",
-    "types": ["node"],
-    "paths": {
-      "typescript": ["./node_modules/@typescript/typescript6/lib/typescript.d.ts"]
-    }
+    "types": ["node"]
   },
   "include": ["src/**/*", "tests/**/*"],
   "exclude": ["node_modules", "dist", "fuzz/**/*", "tests/e2e/fixture"]

@@ -15,7 +15,7 @@ export default defineConfig({
     },
     format    : [ 'cjs' ],
     dts       : { compilerOptions : { stripInternal : true } },
-    sourcemap : false,
+    sourcemap : true,
     clean     : false,
     minify    : false,
     shims     : true,
@@ -23,8 +23,7 @@ export default defineConfig({
     external  : [
         'typescript',
         '@webergency-utils/typechecker',
-        '@webergency-utils/typechecker/runtime',
-        '@webergency-utils/typechecker/transformer'
+        /^@webergency-utils\/typechecker\/.*/
     ],
     esbuildPlugins : [
         {

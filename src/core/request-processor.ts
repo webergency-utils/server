@@ -10,7 +10,8 @@ import
     ParamMetadata,
     SeoFallthrough,
     ServerResponse,
-    tagDirectResponse
+    tagDirectResponse,
+    type ValidationErrorFormat
 }
     from './types.js';
 import { ServerRequest, resolveRequestFileOptions } from './server-request.js';
@@ -19,7 +20,10 @@ import { getModuleMeta, getBranchSerializers, hasFallbackBranchSerializers } fro
 import { httpStatusFromError } from '../errors.js';
 import { clientErrorBody } from '../helpers/error-response.js';
 import { invokeGuards } from './guard-runner.js';
-import { ParseError, SerializationError } from '@webergency-utils/typechecker/runtime';
+import { ParseError } from '@webergency-utils/typechecker/runtime/parse';
+import { SerializationError } from '@webergency-utils/typechecker/runtime/serialize';
+import { formatValidationErrors, runWithAsyncValidationCollector, type IValidationError } from '@webergency-utils/typechecker/runtime/validators';
+import { toZodIssues, toStandardSchemaIssues } from '@webergency-utils/typechecker/runtime/errors';
 import { toStreamOrBinaryBody } from '../helpers/response-body.js';
 import { resolveReviver, parseAnyJson, parseAnyQuery, type Reviver } from '../helpers/reviver.js';
 import { computeBodyHash } from '../helpers/body-hash.js';
@@ -83,8 +87,74 @@ function serializationErrorCode( err: SerializationError ): string
 
 export const FINALIZED_RESPONSE = Symbol.for( 'webergency.server.finalizedResponse' );
 
+const ASYNC_PARAM_PROMISE = Symbol( 'webergency.asyncParamPromise' );
 const ASYNC_PARAM_SOURCES = new Set<string>([ 'Body', 'RawBody', 'BodyHash', 'Inject', 'File', 'Files' ]);
 const EMPTY_ARGS: any[] = [];
+
+interface AsyncParamPending
+{
+    [ASYNC_PARAM_PROMISE] : Promise<any>
+}
+
+function isAsyncParamPending( val: unknown ): val is AsyncParamPending
+{
+    return val !== null && typeof val === 'object' && ASYNC_PARAM_PROMISE in val;
+}
+
+async function resolvePendingArgs( args: any[]): Promise<any[]>
+{
+    for( let i = 0; i < args.length; i++ )
+    {
+        if( isAsyncParamPending( args[i]))
+        {
+            args[i] = await args[i][ASYNC_PARAM_PROMISE];
+        }
+    }
+
+    return args;
+}
+
+export function formatValidationErrorPayload(
+    errors: IValidationError[],
+    format?: ValidationErrorFormat
+): Record<string, unknown>
+{
+    let formattedErrors: unknown = errors;
+
+    if( format === 'flat' )
+    {
+        formattedErrors = formatValidationErrors( errors );
+    }
+    else if( format === 'zod' )
+    {
+        formattedErrors = toZodIssues( errors );
+    }
+    else if( format === 'standard' )
+    {
+        formattedErrors = toStandardSchemaIssues( errors );
+    }
+
+    return {
+        success : false,
+        message : 'request validation failed',
+        errors  : formattedErrors
+    };
+}
+
+function buildValidationErrorResponse(
+    errors: IValidationError[],
+    format?: ValidationErrorFormat,
+    middlewareResponse?: ServerResponse
+): Response
+{
+    const badBody = JSON.stringify( formatValidationErrorPayload( errors, format ));
+    const badRes = tagDirectResponse( new Response( badBody, {
+        status  : 400,
+        headers : { 'Content-Type' : 'application/json' }
+    }), badBody );
+
+    return middlewareResponse ? middlewareResponse.applyTo( badRes ) : badRes;
+}
 
 const reversedInterceptorsCache = new WeakMap<EndpointMetadata, string[]>();
 const rpcRequestTemplateCache = new WeakMap<EndpointMetadata, Request>();
@@ -225,11 +295,12 @@ function getParamLabel( p: ParamMetadata ): string
 
 export interface ExecuteOptions
 {
-    exposeErrors?        : boolean
-    onError?             : ( err: unknown, status: number, requestId?: string ) => void
-    jsonHeadersTemplate? : Headers
-    baseHeadersTemplate? : Headers
-    requestId?           : string
+    exposeErrors?          : boolean
+    onError?               : ( err: unknown, status: number, requestId?: string ) => void
+    jsonHeadersTemplate?   : Headers
+    baseHeadersTemplate?   : Headers
+    requestId?             : string
+    validationErrorFormat? : ValidationErrorFormat
 }
 
 function buildJsonResponse( jsonStr: string, requestId: string | undefined, options?: ExecuteOptions, hasMiddlewareBag?: boolean ): Response
@@ -352,7 +423,7 @@ export class RequestProcessor
             throw Object.assign( new Error( 'Cannot forward after streaming a response body' ), { status : 500 });
         }
 
-        if( bag && bag.toResponse().headers.has( 'Location' ))
+        if( bag?.hasHeader( 'Location' ))
         {
             throw Object.assign( new Error( 'Cannot combine redirect and forward' ), { status : 500 });
         }
@@ -364,7 +435,7 @@ export class RequestProcessor
                 throw Object.assign( new Error( 'Cannot forward after streaming a response body' ), { status : 500 });
             }
 
-            if( result.toResponse().headers.has( 'Location' ))
+            if( result.hasHeader( 'Location' ))
             {
                 throw Object.assign( new Error( 'Cannot combine redirect and forward' ), { status : 500 });
             }
@@ -495,7 +566,8 @@ export class RequestProcessor
         val: any,
         sreq: ServerRequest,
         ctx: any,
-        bodyIsPreparsed: boolean
+        bodyIsPreparsed: boolean,
+        skipBodyCache = false
     ): any
     {
         const isBody = p.source === 'Body';
@@ -513,15 +585,20 @@ export class RequestProcessor
         const bodyContentType = isBody ? sreq.effectiveContentType : null;
         const bodyIsMultipart = isBody && isMultipartContentType( bodyContentType );
         const bodyIsUrlencoded = isBody && bodyContentType === 'application/x-www-form-urlencoded';
+        const isHeadersWithParser = p.source === 'Headers' && val !== undefined && val !== null && typeof val === 'object';
 
-        // parse() is wire text only. Objects (multipart, forward merge, header/cookie maps)
-        // and already-structured pre-cached bodies stay on the assert/validator channel.
+        // parse() handles wire text and native Headers objects (`from: 'headers'`).
+        // Structured multipart, forward merge, cookie maps, and pre-cached bodies stay on validator.
         const canParse = !bodyIsMultipart
             && !bodyIsPreparsed
             && !( isBody && sreq.forwardBody !== undefined )
             && !( isBody && Boolean( p.name ))
             && ( p.parser || p.parserQuery )
-            && ( typeof val === 'string' || ( !isBody && ( val === undefined || val === null )));
+            && (
+                typeof val === 'string'
+                || isHeadersWithParser
+                || ( !isBody && ( val === undefined || val === null ))
+            );
 
         if( canParse )
         {
@@ -540,16 +617,74 @@ export class RequestProcessor
             if( parserFn )
             {
                 const paramLabel = getParamLabel( p );
+                const asyncCtx = { success : true, errors : [] as any[], mode : 'strict' as const };
+                const pending: Promise<void>[] = [];
 
                 try
                 {
                     const parseArg = sreq.reviver
                         ? { reviver : sreq.reviver }
                         : paramLabel;
-                    const parsed = parserFn( val, parseArg as any );
+                    const parsed = runWithAsyncValidationCollector( asyncCtx, pending, () => parserFn!( val, parseArg as any ));
+
+                    if( pending.length > 0 || isPromiseLike( parsed ))
+                    {
+                        ctx._hasAsync = true;
+
+                        return {
+                            [ASYNC_PARAM_PROMISE] : Promise.resolve( parsed ).then( async ( resolved ) =>
+                            {
+                                if( pending.length > 0 )
+                                {
+                                    await Promise.all( pending );
+                                }
+
+                                if( asyncCtx.success )
+                                {
+                                    if( isBody && !skipBodyCache && !sreq.hasCachedBody )
+                                    {
+                                        sreq.cacheParsedBody( resolved );
+                                    }
+
+                                    return resolved;
+                                }
+
+                                ctx.success = false;
+
+                                for( const err of asyncCtx.errors )
+                                {
+                                    ctx.errors.push({
+                                        ...err,
+                                        path : parseErrorPath( paramLabel, err.path )
+                                    });
+                                }
+
+                                return val;
+                            }, ( err: any ) =>
+                            {
+                                if( pending.length > 0 )
+                                {
+                                    void Promise.allSettled( pending );
+                                }
+
+                                if( err instanceof ParseError )
+                                {
+                                    ctx.success = false;
+                                    ctx.errors.push({
+                                        path  : parseErrorPath( paramLabel, err.path ),
+                                        error : parseErrorCode( err )
+                                    });
+
+                                    return val;
+                                }
+
+                                throw err;
+                            })
+                        };
+                    }
 
                     // Cache validated body so a later body() call does not re-parse.
-                    if( isBody && !sreq.hasCachedBody )
+                    if( isBody && !skipBodyCache && !sreq.hasCachedBody )
                     {
                         sreq.cacheParsedBody( parsed );
                     }
@@ -558,6 +693,11 @@ export class RequestProcessor
                 }
                 catch( e: any )
                 {
+                    if( pending.length > 0 )
+                    {
+                        void Promise.allSettled( pending );
+                    }
+
                     if( e instanceof ParseError )
                     {
                         ctx.success = false;
@@ -578,6 +718,7 @@ export class RequestProcessor
         // pass non-string arrays/objects (e.g. `?id=1&id=2` or `?id[a]=b`) through unvalidated.
         if(
             !isBody
+            && p.source !== 'Headers'
             && ( p.parser || p.parserQuery )
             && !p.validator
             && val !== undefined
@@ -599,7 +740,14 @@ export class RequestProcessor
             const oldMode = ctx.mode;
             const oldFrom = ctx.from;
 
-            if( p.mode ){ ctx.mode = p.mode }
+            if( p.mode )
+            {
+                ctx.mode = p.mode;
+            }
+            else if( p.source === 'Headers' || p.source === 'Cookies' )
+            {
+                ctx.mode = 'strip';
+            }
 
             if( p.source === 'Param' || p.source === 'Cookie' || p.source === 'Header' )
             {
@@ -614,10 +762,21 @@ export class RequestProcessor
                 ctx.from = ( bodyIsUrlencoded || bodyIsMultipart ) ? 'query' : 'json';
             }
 
-            const validated = p.validator( val, getParamLabel( p ), ctx );
+            const paramLabel = getParamLabel( p );
+            const pending: Promise<void>[] = [];
+            const validated = runWithAsyncValidationCollector( ctx, pending, () => ( p.validator as Function )( val, paramLabel, ctx ));
 
             ctx.mode = oldMode;
             ctx.from = oldFrom;
+
+            if( pending.length > 0 )
+            {
+                ctx._hasAsync = true;
+
+                return {
+                    [ASYNC_PARAM_PROMISE] : Promise.all( pending ).then(() => validated )
+                };
+            }
 
             return validated;
         }
@@ -679,7 +838,8 @@ export class RequestProcessor
         securityConfig?: SecurityOptions,
         contextModule?: any,
         ws?: any,
-        responseBag?: ServerResponse
+        responseBag?: ServerResponse,
+        skipBodyCache = false
     ): Promise<any> 
     {
         const sreq = req instanceof ServerRequest ? req : ServerRequest.from( req, { security : securityConfig });
@@ -823,7 +983,14 @@ export class RequestProcessor
             }
         }
 
-        return this.finalizeParamValue( p, val, sreq, ctx, bodyIsPreparsed );
+        const finalized = this.finalizeParamValue( p, val, sreq, ctx, bodyIsPreparsed, skipBodyCache );
+
+        if( isAsyncParamPending( finalized ))
+        {
+            return await finalized[ASYNC_PARAM_PROMISE];
+        }
+
+        return finalized;
     }
 
     public static async resolveParams(
@@ -849,13 +1016,14 @@ export class RequestProcessor
             else
             {
                 this.throwIfAborted( sreq );
-                args.push( this.finalizeParamValue(
+                const finalized = this.finalizeParamValue(
                     p,
                     this.extractSyncParamRaw( p, sreq, ws, responseBag ),
                     sreq,
                     ctx,
                     false
-                ));
+                );
+                args.push( isAsyncParamPending( finalized ) ? await finalized[ASYNC_PARAM_PROMISE] : finalized );
             }
         }
 
@@ -1231,6 +1399,66 @@ export class RequestProcessor
         }
     }
 
+    private static async finishFastParamsAsync(
+        args: any[],
+        ctx: { success : boolean, errors : any[], mode : string, _hasAsync? : boolean },
+        controller: any,
+        metadata: EndpointMetadata,
+        plan: EndpointPlan,
+        sreq: ServerRequest,
+        registry: ApplicationRegistry,
+        requestCtx: RequestContext,
+        middlewareResponse: ServerResponse | undefined,
+        options?: ExecuteOptions
+    ): Promise<Response>
+    {
+        return Context.run( requestCtx, async () =>
+        {
+            try
+            {
+                await resolvePendingArgs( args );
+                this.throwIfAborted( sreq );
+
+                if( !ctx.success )
+                {
+                    return buildValidationErrorResponse( ctx.errors, options?.validationErrorFormat, middlewareResponse );
+                }
+
+                const paramCount = args.length;
+                const rawResult = paramCount === 1
+                    ? controller[metadata.methodName]( args[0])
+                    : ( paramCount === 2
+                        ? controller[metadata.methodName]( args[0], args[1])
+                        : controller[metadata.methodName]( ...args ));
+                const resolved = isPromiseLike( rawResult ) ? await rawResult : rawResult;
+
+                const outResponse = this.serializeEndpointResult(
+                    resolved,
+                    metadata,
+                    plan,
+                    sreq,
+                    registry,
+                    requestCtx,
+                    middlewareResponse,
+                    options
+                );
+
+                return middlewareResponse ? middlewareResponse.applyTo( outResponse ) : outResponse;
+            }
+            catch( err: any )
+            {
+                return await this.handleExecuteError( err, sreq, middlewareResponse, options );
+            }
+            finally
+            {
+                if( requestCtx.requestInstances?.size )
+                {
+                    await this.cleanupRequestContext( requestCtx );
+                }
+            }
+        });
+    }
+
     private static async finishFastError(
         err: any,
         sreq: ServerRequest,
@@ -1314,23 +1542,38 @@ export class RequestProcessor
                     }
                     else
                     {
-                        const ctx = { success : true, errors : [] as any[], mode : 'strict' };
+                        const ctx: { success : boolean, errors : any[], mode : string, _hasAsync? : boolean } = {
+                            success : true,
+                            errors  : [],
+                            mode    : 'strict'
+                        };
                         const args = this.resolveParamsSync( metadata, sreq, ctx, undefined, middlewareResponse );
+
+                        if( ctx._hasAsync )
+                        {
+                            return this.finishFastParamsAsync(
+                                args,
+                                ctx,
+                                controller,
+                                metadata,
+                                plan,
+                                sreq,
+                                registry,
+                                requestCtx,
+                                middlewareResponse,
+                                options
+                            );
+                        }
 
                         this.throwIfAborted( sreq );
 
                         if( !ctx.success )
                         {
-                            const badBody = JSON.stringify({
-                                success : false,
-                                message : 'request validation failed',
-                                errors  : ctx.errors
-                            });
-                            const badRes = tagDirectResponse( new Response( badBody, {
-                                status  : 400,
-                                headers : { 'Content-Type' : 'application/json' }
-                            }), badBody );
-                            const applied = middlewareResponse ? middlewareResponse.applyTo( badRes ) : badRes;
+                            const applied = buildValidationErrorResponse(
+                                ctx.errors,
+                                options?.validationErrorFormat,
+                                middlewareResponse
+                            );
 
                             if( requestCtx.requestInstances?.size )
                             {
@@ -1428,9 +1671,6 @@ export class RequestProcessor
         return Context.run( requestCtx, async () => 
         {
             const { controllerModule } = plan;
-            const controller = plan.singletonController ?? await this.resolveController( plan, metadata, registry );
-
-            if( !controller ) { throw new Error( `Controller ${metadata.controller} not registered` ) }
 
             if( metadata.reviver !== undefined || plan.moduleReviver !== undefined || sreq.globalReviver !== undefined )
             {
@@ -1441,7 +1681,11 @@ export class RequestProcessor
                 );
             }
 
-            const ctx = { success : true, errors : [] as any[], mode : 'strict' };
+            const ctx: { success : boolean, errors : any[], mode : string, _hasAsync? : boolean } = {
+                success : true,
+                errors  : [],
+                mode    : 'strict'
+            };
             let deferContextCleanup = false;
             let middlewareResponse: ServerResponse | undefined =
                 ( plan.hasMiddlewares || plan.needsResponseInParams ) ? new ServerResponse() : undefined;
@@ -1453,167 +1697,227 @@ export class RequestProcessor
                 sreq.fileOptions = resolveRequestFileOptions( sreq, plan.moduleFiles );
             }
 
-            const finalHandler = async () => 
+            try
             {
-                this.throwIfAborted( sreq );
+                const controller = plan.singletonController ?? await this.resolveController( plan, metadata, registry );
 
-                // 2. Resolve parameters (Parsing & Validation) & Execute Method
-                let result: any;
-                const paramCount = metadata.params.length;
+                if( !controller ) { throw new Error( `Controller ${metadata.controller} not registered` ) }
 
-                if( paramCount === 0 )
+                const finalHandler = async () => 
                 {
-                    const raw = controller[metadata.methodName]();
-                    result = isPromiseLike( raw ) ? await raw : raw;
-                }
-                else
-                {
-                    const args = plan.hasAsyncParams
-                        ? await this.resolveParams(
-                            metadata,
-                            sreq,
-                            ctx,
-                            securityConfig,
-                            controllerModule,
-                            undefined,
-                            middlewareResponse
-                        )
-                        : this.resolveParamsSync( metadata, sreq, ctx, undefined, middlewareResponse );
-
                     this.throwIfAborted( sreq );
 
-                    if( !ctx.success ) 
-                    {
-                        await sreq.cleanupDiskUploads();
+                    // 2. Resolve parameters (Parsing & Validation) & Execute Method
+                    let result: any;
+                    const paramCount = metadata.params.length;
 
-                        const badBody = JSON.stringify({
-                            success : false,
-                            message : 'request validation failed',
-                            errors  : ctx.errors
+                    if( paramCount === 0 )
+                    {
+                        if( !ctx.success )
+                        {
+                            await sreq.cleanupDiskUploads();
+
+                            return buildValidationErrorResponse( ctx.errors, options?.validationErrorFormat );
+                        }
+
+                        const raw = controller[metadata.methodName]();
+                        result = isPromiseLike( raw ) ? await raw : raw;
+                    }
+                    else
+                    {
+                        const args = plan.hasAsyncParams
+                            ? await this.resolveParams(
+                                metadata,
+                                sreq,
+                                ctx,
+                                securityConfig,
+                                controllerModule,
+                                undefined,
+                                middlewareResponse
+                            )
+                            : this.resolveParamsSync( metadata, sreq, ctx, undefined, middlewareResponse );
+
+                        if( !plan.hasAsyncParams && ctx._hasAsync )
+                        {
+                            await resolvePendingArgs( args );
+                        }
+
+                        this.throwIfAborted( sreq );
+
+                        if( !ctx.success ) 
+                        {
+                            await sreq.cleanupDiskUploads();
+
+                            return buildValidationErrorResponse( ctx.errors, options?.validationErrorFormat );
+                        }
+
+                        const raw = paramCount === 1
+                            ? controller[metadata.methodName]( args[0])
+                            : ( paramCount === 2
+                                ? controller[metadata.methodName]( args[0], args[1])
+                                : controller[metadata.methodName]( ...args ));
+                        result = isPromiseLike( raw ) ? await raw : raw;
+                    }
+
+                    if( plan.isSse ) 
+                    {
+                        this.throwIfAborted( sreq );
+
+                        const pending =
+                            ( result instanceof ServerResponse ? result.pendingForward : undefined )
+                            || middlewareResponse?.pendingForward;
+
+                        if( pending )
+                        {
+                            this.assertForwardCompatible( middlewareResponse, result );
+
+                            throw new ForwardIntent( pending );
+                        }
+
+                        if( result instanceof ServerResponse )
+                        {
+                            return result.toResponse();
+                        }
+
+                        if( result instanceof Response ) { return result }
+
+                        const headers = new Headers({
+                            'Content-Type'  : 'text/event-stream',
+                            'Cache-Control' : 'no-cache',
+                            'Connection'    : 'keep-alive'
                         });
 
-                        return tagDirectResponse( new Response( badBody, { 
-                            status  : 400,
-                            headers : { 'Content-Type' : 'application/json' }
-                        }), badBody );
-                    }
+                        const serializer = typeof metadata.returnTypeSerializer === 'function'
+                            ? metadata.returnTypeSerializer
+                            : undefined;
+                        const validator = !serializer && typeof metadata.returnTypeValidator === 'function'
+                            ? metadata.returnTypeValidator
+                            : undefined;
+                        const mode = metadata.returnTypeMode || registry.getDefaultResponseMode();
 
-                    const raw = paramCount === 1
-                        ? controller[metadata.methodName]( args[0])
-                        : ( paramCount === 2
-                            ? controller[metadata.methodName]( args[0], args[1])
-                            : controller[metadata.methodName]( ...args ));
-                    result = isPromiseLike( raw ) ? await raw : raw;
-                }
+                        let bodyStream: any;
 
-                if( plan.isSse ) 
-                {
-                    this.throwIfAborted( sreq );
-
-                    const pending =
-                        ( result instanceof ServerResponse ? result.pendingForward : undefined )
-                        || middlewareResponse?.pendingForward;
-
-                    if( pending )
-                    {
-                        this.assertForwardCompatible( middlewareResponse, result );
-
-                        throw new ForwardIntent( pending );
-                    }
-
-                    if( result instanceof ServerResponse )
-                    {
-                        return result.toResponse();
-                    }
-
-                    if( result instanceof Response ) { return result }
-
-                    const headers = new Headers({
-                        'Content-Type'  : 'text/event-stream',
-                        'Cache-Control' : 'no-cache',
-                        'Connection'    : 'keep-alive'
-                    });
-
-                    const serializer = typeof metadata.returnTypeSerializer === 'function'
-                        ? metadata.returnTypeSerializer
-                        : undefined;
-                    const validator = !serializer && typeof metadata.returnTypeValidator === 'function'
-                        ? metadata.returnTypeValidator
-                        : undefined;
-                    const mode = metadata.returnTypeMode || registry.getDefaultResponseMode();
-
-                    let bodyStream: any;
-
-                    if( result && typeof result[Symbol.asyncIterator] === 'function' ) 
-                    {
-                        const encoder = new TextEncoder();
-                        const iterator = result[Symbol.asyncIterator]();
-                        let streamClosed = false;
-                        let cleanedUp = false;
-                        deferContextCleanup = true;
-
-                        const finalizeSseContext = async () =>
+                        if( result && typeof result[Symbol.asyncIterator] === 'function' ) 
                         {
-                            if( cleanedUp ){ return }
-                            cleanedUp = true;
+                            const encoder = new TextEncoder();
+                            const iterator = result[Symbol.asyncIterator]();
+                            const signal = sreq.signal;
+                            let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+                            let streamClosed = false;
+                            let cleanedUp = false;
+                            let closingPromise: Promise<void> | undefined;
+                            deferContextCleanup = true;
 
-                            if( requestCtx.requestInstances?.size )
+                            const finalizeSseContext = async () =>
                             {
-                                await RequestProcessor.cleanupRequestContext( requestCtx );
-                            }
-                        };
+                                if( cleanedUp ){ return }
+                                cleanedUp = true;
 
-                        const closeIterator = async () =>
-                        {
-                            streamClosed = true;
-
-                            if( typeof iterator.return === 'function' )
-                            {
-                                try { await iterator.return() }
-                                catch{ /* ignore generator teardown errors on cancel */ }
-                            }
-
-                            await finalizeSseContext();
-                        };
-
-                        const onAbort = () =>
-                        {
-                            void closeIterator();
-                        };
-
-                        sreq.signal?.addEventListener( 'abort', onAbort, { once : true });
-
-                        bodyStream = new ReadableStream({
-                            async start( controller ) 
-                            {
-                                try 
+                                if( requestCtx.requestInstances?.size )
                                 {
-                                    while( !streamClosed )
+                                    await RequestProcessor.cleanupRequestContext( requestCtx );
+                                }
+                            };
+
+                            const closeIterator = (): Promise<void> =>
+                            {
+                                streamClosed = true;
+
+                                if( !closingPromise )
+                                {
+                                    closingPromise = ( async () =>
+                                    {
+                                        if( typeof iterator.return === 'function' )
+                                        {
+                                            try { await iterator.return() }
+                                            catch{ /* ignore generator teardown errors on cancel */ }
+                                        }
+
+                                        await finalizeSseContext();
+                                    })();
+                                }
+
+                                return closingPromise;
+                            };
+
+                            const onAbort = () =>
+                            {
+                                if( streamClosed ){ return }
+
+                                streamClosed = true;
+
+                                try
+                                {
+                                    streamController?.close();
+                                }
+                                catch
+                                {
+                                    // ignore if already closed or errored
+                                }
+
+                                void closeIterator();
+                            };
+
+                            if( signal )
+                            {
+                                if( signal.aborted )
+                                {
+                                    streamClosed = true;
+                                }
+                                else
+                                {
+                                    signal.addEventListener( 'abort', onAbort, { once : true });
+                                }
+                            }
+
+                            bodyStream = new ReadableStream<Uint8Array>({
+                                start( controller )
+                                {
+                                    streamController = controller;
+
+                                    if( streamClosed )
+                                    {
+                                        controller.close();
+                                        void closeIterator();
+                                    }
+                                },
+                                async pull( controller )
+                                {
+                                    streamController = controller;
+
+                                    if( streamClosed ){ return }
+
+                                    try
                                     {
                                         const step = await Context.run( requestCtx, () => iterator.next());
 
                                         if( step.done || streamClosed )
                                         {
-                                            break;
+                                            if( !streamClosed )
+                                            {
+                                                streamClosed = true;
+                                                signal?.removeEventListener( 'abort', onAbort );
+                                                controller.close();
+                                            }
+
+                                            await finalizeSseContext();
+
+                                            return;
                                         }
 
                                         const chunk = step.value;
+                                        let encoded: Uint8Array;
 
-                                        try 
+                                        try
                                         {
                                             const payload = serializer
                                                 ? chunk
                                                 : RequestProcessor.validateSseChunk( chunk, validator, mode );
-                                            const encoded = encoder.encode( RequestProcessor.formatSseChunk( payload, serializer ));
-
-                                            if( !streamClosed )
-                                            {
-                                                controller.enqueue( encoded );
-                                            }
+                                            encoded = encoder.encode( RequestProcessor.formatSseChunk( payload, serializer ));
                                         }
-                                        catch( err: any ) 
+                                        catch( err: any )
                                         {
-                                            if( err instanceof SerializationError ) 
+                                            if( err instanceof SerializationError )
                                             {
                                                 throw new Error(
                                                     `Response validation failed: ${JSON.stringify([{ path : err.path, error : serializationErrorCode( err ) }])}`,
@@ -1623,67 +1927,56 @@ export class RequestProcessor
 
                                             throw err;
                                         }
-                                    }
 
-                                    if( !streamClosed )
+                                        if( !streamClosed )
+                                        {
+                                            controller.enqueue( encoded );
+                                        }
+                                    }
+                                    catch( err )
                                     {
-                                        streamClosed = true;
-                                        controller.close();
+                                        signal?.removeEventListener( 'abort', onAbort );
+
+                                        if( !streamClosed )
+                                        {
+                                            streamClosed = true;
+                                            controller.error( err );
+                                        }
+
+                                        await closeIterator();
                                     }
-                                }
-                                catch ( err ) 
+                                },
+                                async cancel()
                                 {
-                                    if( !streamClosed )
-                                    {
-                                        streamClosed = true;
-                                        controller.error( err );
-                                    }
+                                    signal?.removeEventListener( 'abort', onAbort );
+                                    await closeIterator();
                                 }
-                                finally
-                                {
-                                    sreq.signal?.removeEventListener( 'abort', onAbort );
-                                    await finalizeSseContext();
-                                }
-                            },
-                            async cancel()
-                            {
-                                sreq.signal?.removeEventListener( 'abort', onAbort );
-                                await closeIterator();
-                            }
-                        });
-                    }
-                    else if( result instanceof ReadableStream ) 
-                    {
-                        bodyStream = result;
-                    }
-                    else 
-                    {
-                        bodyStream = result;
-                    }
-          
-                    return new Response( bodyStream, { headers });
-                }
+                            });
+                        }
+                        else if( result instanceof ReadableStream ) 
+                        {
+                            bodyStream = result;
+                        }
+                        else 
+                        {
+                            bodyStream = result;
+                        }
 
-                return this.serializeEndpointResult(
-                    result,
-                    metadata,
-                    plan,
-                    sreq,
-                    registry,
-                    requestCtx,
-                    middlewareResponse,
-                    options
-                );
-            };
+                        return new Response( bodyStream, { headers });
+                    }
 
-            const chain = plan.reversedInterceptors.length === 0
-                ? finalHandler
-                : ( plan.singletonInterceptors !== undefined
-                    ? this.wrapInterceptorChain( plan.singletonInterceptors, sreq, finalHandler )
-                    : await this.buildInterceptorChain( plan, registry, sreq, finalHandler ));
+                    return this.serializeEndpointResult(
+                        result,
+                        metadata,
+                        plan,
+                        sreq,
+                        registry,
+                        requestCtx,
+                        middlewareResponse,
+                        options
+                    );
+                };
 
-            try 
-            {
                 this.throwIfAborted( sreq );
 
                 if( plan.hasMiddlewares )
@@ -1703,9 +1996,26 @@ export class RequestProcessor
                         getResponse : getResponseBag,
                         beforeEach  : () => this.throwIfAborted( sreq )
                     });
+
+                    if( !ctx.success )
+                    {
+                        await sreq.cleanupDiskUploads();
+
+                        return buildValidationErrorResponse(
+                            ctx.errors,
+                            options?.validationErrorFormat,
+                            middlewareResponse
+                        );
+                    }
                 }
 
                 this.throwIfAborted( sreq );
+
+                const chain = plan.reversedInterceptors.length === 0
+                    ? finalHandler
+                    : ( plan.singletonInterceptors !== undefined
+                        ? this.wrapInterceptorChain( plan.singletonInterceptors, sreq, finalHandler )
+                        : await this.buildInterceptorChain( plan, registry, sreq, finalHandler ));
 
                 const outResponse = await chain();
 
@@ -1780,11 +2090,6 @@ export class RequestProcessor
         {
             const plan = getEndpointPlan( registry, metadata );
             const { controllerModule } = plan;
-            const controller = handedOffCtx?.wsController
-                ?? plan.singletonController
-                ?? await this.resolveController( plan, metadata, registry );
-
-            if( !controller ) { throw new Error( `Controller ${metadata.controller} not registered` ) }
 
             if( !handedOffCtx )
             {
@@ -1799,68 +2104,90 @@ export class RequestProcessor
             const middlewareResponse: ServerResponse | undefined =
                 ( plan.hasMiddlewares || plan.needsResponseInParams ) ? new ServerResponse() : undefined;
             let deferCleanupUntilClose = false;
+            let wsClosedDuringSetup = false;
+
+            const onWsClose = () =>
+            {
+                wsClosedDuringSetup = true;
+
+                if( typeof ws?.off === 'function' )
+                {
+                    ws.off( 'close', onWsClose );
+                }
+
+                if( deferCleanupUntilClose )
+                {
+                    void this.cleanupRequestContext( requestCtx );
+                }
+            };
+
+            if( typeof ws?.on === 'function' )
+            {
+                ws.on( 'close', onWsClose );
+            }
 
             try 
             {
-                if( plan.hasMiddlewares )
-                {
-                    await this.runMiddlewares( plan, metadata, registry, sreq, middlewareResponse! );
-                }
+                const controller = handedOffCtx?.wsController
+                    ?? plan.singletonController
+                    ?? await this.resolveController( plan, metadata, registry );
 
-                const args = await this.resolveParams(
-                    metadata,
-                    sreq,
-                    ctx,
-                    undefined,
-                    controllerModule,
-                    ws,
-                    middlewareResponse
-                );
-
-                if( !ctx.success ) 
-                {
-                    ws.close( 4000, truncateWsReason( JSON.stringify({ success : false, message : 'request validation failed', errors : ctx.errors })));
-
-                    return;
-                }
-
-                const finalHandler = async () => controller[metadata.methodName]( ...args );
-                const chain = plan.reversedInterceptors.length === 0
-                    ? finalHandler
-                    : ( plan.singletonInterceptors !== undefined
-                        ? this.wrapInterceptorChain( plan.singletonInterceptors, sreq, finalHandler )
-                        : await this.buildInterceptorChain( plan, registry, sreq, finalHandler ));
-                await chain();
-
-                if( typeof ws?.on === 'function' && requestCtx.requestInstances?.size )
-                {
-                    deferCleanupUntilClose = true;
-                    const onWsClose = () =>
-                    {
-                        if( typeof ws.off === 'function' )
-                        {
-                            ws.off( 'close', onWsClose );
-                        }
-
-                        void this.cleanupRequestContext( requestCtx );
-                    };
-                    ws.on( 'close', onWsClose );
-                }
-            }
-            catch ( err: any ) 
-            {
-                deferCleanupUntilClose = false;
+                if( !controller ) { throw new Error( `Controller ${metadata.controller} not registered` ) }
 
                 try
                 {
-                    const rawReason = ( maskErrors && httpStatusFromError( err ) >= 500 )
-                        ? 'Internal server error'
-                        : ( err.message || 'Internal WS Handler Error' );
-                    ws.close( 4001, truncateWsReason( rawReason ));
+                    if( plan.hasMiddlewares )
+                    {
+                        await this.runMiddlewares( plan, metadata, registry, sreq, middlewareResponse! );
+                    }
+
+                    const args = await this.resolveParams(
+                        metadata,
+                        sreq,
+                        ctx,
+                        undefined,
+                        controllerModule,
+                        ws,
+                        middlewareResponse
+                    );
+
+                    if( !ctx.success ) 
+                    {
+                        ws.close( 4000, truncateWsReason( JSON.stringify({ success : false, message : 'request validation failed', errors : ctx.errors })));
+
+                        return;
+                    }
+
+                    const finalHandler = async () => controller[metadata.methodName]( ...args );
+                    const chain = plan.reversedInterceptors.length === 0
+                        ? finalHandler
+                        : ( plan.singletonInterceptors !== undefined
+                            ? this.wrapInterceptorChain( plan.singletonInterceptors, sreq, finalHandler )
+                            : await this.buildInterceptorChain( plan, registry, sreq, finalHandler ));
+                    await chain();
+
+                    if( !wsClosedDuringSetup && typeof ws?.on === 'function' && requestCtx.requestInstances?.size )
+                    {
+                        deferCleanupUntilClose = true;
+                    }
                 }
-                catch
+                catch ( err: any ) 
                 {
-                    // ignore secondary close failures
+                    deferCleanupUntilClose = false;
+
+                    try
+                    {
+                        const rawReason = ( maskErrors && httpStatusFromError( err ) >= 500 )
+                            ? 'Internal server error'
+                            : (( err && typeof err === 'object' && typeof err.message === 'string' && err.message )
+                                ? err.message
+                                : 'Internal WS Handler Error' );
+                        ws.close( 4001, truncateWsReason( rawReason ));
+                    }
+                    catch
+                    {
+                        // ignore secondary close failures
+                    }
                 }
             }
             finally
@@ -1873,6 +2200,11 @@ export class RequestProcessor
 
                 if( !deferCleanupUntilClose )
                 {
+                    if( typeof ws?.off === 'function' )
+                    {
+                        ws.off( 'close', onWsClose );
+                    }
+
                     await this.cleanupRequestContext( requestCtx );
                 }
             }
@@ -1886,7 +2218,7 @@ export class RequestProcessor
     {
         const sreq = new ServerRequest(
             getRpcTemplateRequest( metadata ),
-            { preParsedBody : payload }
+            { preParsedBody : payload, skipFacadeCache : true }
         );
 
         const registry = getRegistry();
@@ -1934,6 +2266,14 @@ export class RequestProcessor
                         response    : middlewareResponse,
                         getResponse : getResponseBag
                     });
+
+                    if( !ctx.success )
+                    {
+                        throw Object.assign( new Error( 'Validation failed' ), {
+                            status : 400,
+                            data   : { success : false, message : 'request validation failed', errors : ctx.errors }
+                        });
+                    }
                 }
 
                 // 2. Wrap parameter resolution + handler execution inside Interceptor Chain (parity with HTTP)

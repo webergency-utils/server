@@ -16,7 +16,7 @@ export {
 export { RequestContext, Context as RequestContextStore } from './core/context.js';
 export { Reflector } from './core/reflector.js';
 export * from './errors.js';
-export { Logger, LogContext, ServerWebSocket, PeerCert, PeerCertSubject, EndpointRequest, EndpointResponse, ResponseBag, ServerResponse, CookieOptions, MiddlewareClass, Middleware, SeoForward, SeoFallthrough, ForwardIntent, isSeoForward, StreamableBody } from './core/types.js';
+export { Logger, LogContext, ServerWebSocket, PeerCert, PeerCertSubject, EndpointRequest, EndpointResponse, ResponseBag, ServerResponse, CookieOptions, MiddlewareClass, Middleware, SeoForward, SeoFallthrough, ForwardIntent, isSeoForward, StreamableBody, ValidationErrorFormat } from './core/types.js';
 export { ServerRequest } from './core/server-request.js';
 export { MultiBuffer } from './helpers/multibuffer.js';
 export { MultipartParser, parseMultipartStream, cleanupUploadedFiles, MultipartPayload, nestFieldName, MAX_MULTIPART_NEST_DEPTH } from './helpers/multipart.js';
@@ -70,3 +70,4 @@ export * from './microservice/microservice.js';
 export * from './microservice/adapter.js';
 export * from './microservice/tcp-adapter.js';
 export * from './microservice/tcp-client.js';
+export { registerFormat, type FormatValidator } from '@webergency-utils/typechecker/runtime/formats';

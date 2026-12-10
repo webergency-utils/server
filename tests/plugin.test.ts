@@ -112,8 +112,11 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
         const compiled = compileAndTransform( code );
 
         expect( compiled ).toContain( 'Symbol.for("webergency.server.controller")' );
-        expect( compiled ).toContain( 'import * as __tcRuntime from "@webergency-utils/typechecker/runtime"' );
-        expect( compiled ).toContain( 'const validators = __tcRuntime.validators' );
+        expect( compiled ).toContain( 'import * as __tcValidators from "@webergency-utils/typechecker/runtime/validators"' );
+        expect( compiled ).toContain( 'import * as __tcParse from "@webergency-utils/typechecker/runtime/parse"' );
+        expect( compiled ).toContain( 'import * as __tcSerialize from "@webergency-utils/typechecker/runtime/serialize"' );
+        expect( compiled ).toContain( 'const validators = __tcValidators.validators' );
+        expect( compiled ).not.toContain( '"@webergency-utils/typechecker/runtime"' );
         expect( compiled ).not.toContain( '__WEBERGENCY_TYPECHECKER_VALIDATORS__' );
         expect( compiled ).toContain( 'const __val_' );
         expect( compiled ).toContain( 'const __parse_' );
@@ -650,7 +653,7 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
         expect( compiled ).toContain( 'source: "Header"' );
         expect( compiled ).toContain( 'name: "x-api-key"' );
         expect( compiled ).toContain( 'const __parse_' );
-        expect( compiled ).toContain( 'import * as __tcRuntime from "@webergency-utils/typechecker/runtime"' );
+        expect( compiled ).toContain( 'import * as __tcRuntime from "@webergency-utils/typechecker/runtime/parse"' );
     });
 
     it( 'should emit module graph as identifier refs and injectable scope', () =>

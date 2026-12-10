@@ -27,6 +27,8 @@ interface MergeSpec<T> {
     removalOf : ( arg: ts.Expression, decorator: string ) => string | null
 }
 
+const VALIDATION_MODES = new Set([ 'strict', 'strip', 'relaxed' ]);
+
 function paramIsOptional( param: ts.ParameterDeclaration, type: ts.Type ): boolean
 {
     if( param.questionToken || param.initializer ){ return true }
@@ -215,14 +217,24 @@ export class MetadataCollector
 
                             if( ident.text === 'Payload' )
                             {
-                                if( e.arguments[0] && ts.isStringLiteral( e.arguments[0]))
+                                const arg0 = e.arguments[0];
+                                const arg1 = e.arguments[1];
+
+                                if( arg0 && ts.isStringLiteral( arg0 ))
                                 {
-                                    pName = e.arguments[0].text;
+                                    if( !arg1 && VALIDATION_MODES.has( arg0.text ))
+                                    {
+                                        vMode = arg0.text as any;
+                                    }
+                                    else
+                                    {
+                                        pName = arg0.text;
+                                    }
                                 }
 
-                                if( e.arguments[1] && ts.isStringLiteral( e.arguments[1]))
+                                if( arg1 && ts.isStringLiteral( arg1 ))
                                 {
-                                    vMode = e.arguments[1].text as any;
+                                    vMode = arg1.text as any;
                                 }
                             }
                             else if( dName === 'Body' ) 
@@ -393,15 +405,27 @@ export class MetadataCollector
                             });
                         }
                     }
-                    else if( dName === 'Headers' || dName === 'Cookies' )
+                    else if( dName === 'Headers' )
                     {
-                        // Already-decoded string maps — assert, not parse (parse is wire text only).
+                        buildParser( type, checker, registry.parsers, typeHash, { mode : 'strip', from : 'headers' });
+                        buildValidator( type, checker, registry.validators, typeHash );
+                        metadata.push({
+                            source    : dName,
+                            name      : pName,
+                            parser    : `${typeHash}_strip_headers`,
+                            validator : typeHash,
+                            mode      : 'strip'
+                        });
+                    }
+                    else if( dName === 'Cookies' )
+                    {
+                        // Already-decoded string maps — assert with strip mode so extra cookies are ignored.
                         buildValidator( type, checker, registry.validators, typeHash );
                         metadata.push({
                             source    : dName,
                             name      : pName,
                             validator : typeHash,
-                            mode      : vMode
+                            mode      : 'strip'
                         });
                     }
                     else 
@@ -519,7 +543,7 @@ export class MetadataCollector
         return null;
     }
 
-    /** `@Protect( RoleGuard, 'admin' )` — the class plus its literal arguments. */
+    /** `@Protect( RoleGuard, 'admin' )` — the class plus its static arguments. */
     public resolveGuardMetadata( expr: ts.CallExpression, decorator = 'Protect' ): any | null
     {
         if( expr.arguments.length === 0 ) { return null }
@@ -529,21 +553,14 @@ export class MetadataCollector
 
         if( name ) 
         {
+            const sourceFile = expr.getSourceFile();
             const staticArgs: any[] = [];
 
             for( let i = 1; i < expr.arguments.length; i++ ) 
             {
-                const arg = expr.arguments[i];
-
-                if( ts.isStringLiteral( arg )) { staticArgs.push( arg.text ) }
-                else if( ts.isNumericLiteral( arg )) { staticArgs.push( Number( arg.text )) }
-                else if( arg.kind === ts.SyntaxKind.TrueKeyword ) { staticArgs.push( true ) }
-                else if( arg.kind === ts.SyntaxKind.FalseKeyword ) { staticArgs.push( false ) }
-                else if( ts.isArrayLiteralExpression( arg )) 
-                {
-                    staticArgs.push( arg.elements.map( e => ( e as any ).text || e.getText()));
-                }
+                staticArgs.push( parseExpression( expr.arguments[i], sourceFile ));
             }
+
             const guardInfo = this.registry.guards.get( name );
 
             return { type : 'class', name, resolvers : staticArgs, params : guardInfo?.params || [], isAsync : false };

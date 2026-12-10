@@ -36,6 +36,27 @@ function extractClassReferences( expr: ts.Expression ): ts.Expression[]
     return expr.elements.filter( el => !ts.isOmittedExpression( el )) as ts.Expression[];
 }
 
+function extractScopeValue( expr: ts.Expression ): number | undefined
+{
+    if( ts.isPropertyAccessExpression( expr ))
+    {
+        const member = expr.name.text;
+
+        if( member === 'SINGLETON' ){ return 0 }
+
+        if( member === 'TRANSIENT' ){ return 1 }
+
+        if( member === 'REQUEST' ){ return 2 }
+    }
+
+    if( ts.isNumericLiteral( expr ))
+    {
+        return Number( expr.text );
+    }
+
+    return undefined;
+}
+
 function extractInjectableScope( injectableDec: ts.Decorator ): number | undefined
 {
     if( !ts.isCallExpression( injectableDec.expression )){ return undefined }
@@ -52,24 +73,76 @@ function extractInjectableScope( injectableDec: ts.Decorator ): number | undefin
 
         if( name !== 'scope' ){ continue }
 
-        if( ts.isPropertyAccessExpression( prop.initializer ))
-        {
-            const member = prop.initializer.name.text;
+        const scope = extractScopeValue( prop.initializer );
 
-            if( member === 'SINGLETON' ){ return 0 }
-
-            if( member === 'TRANSIENT' ){ return 1 }
-
-            if( member === 'REQUEST' ){ return 2 }
-        }
-
-        if( ts.isNumericLiteral( prop.initializer ))
-        {
-            return Number( prop.initializer.text );
-        }
+        if( scope !== undefined ){ return scope }
     }
 
     return undefined;
+}
+
+function extractControllerOptions( controllerDec: ts.Decorator ): { path : string, scope? : number }
+{
+    if( !ts.isCallExpression( controllerDec.expression ) || controllerDec.expression.arguments.length === 0 )
+    {
+        return { path : '' };
+    }
+
+    const arg = controllerDec.expression.arguments[0];
+
+    if( ts.isStringLiteral( arg ) || ts.isNoSubstitutionTemplateLiteral( arg ))
+    {
+        return { path : arg.text };
+    }
+
+    if( ts.isObjectLiteralExpression( arg ))
+    {
+        let prefixPath = '';
+        let scope: number | undefined;
+
+        for( const prop of arg.properties )
+        {
+            if( !ts.isPropertyAssignment( prop )){ continue }
+
+            const propName = ts.isIdentifier( prop.name ) || ts.isStringLiteral( prop.name ) ? prop.name.text : '';
+
+            if( propName === 'path' && ( ts.isStringLiteral( prop.initializer ) || ts.isNoSubstitutionTemplateLiteral( prop.initializer )))
+            {
+                prefixPath = prop.initializer.text;
+            }
+            else if( propName === 'scope' )
+            {
+                scope = extractScopeValue( prop.initializer );
+            }
+        }
+
+        return { path : prefixPath, scope };
+    }
+
+    return { path : '' };
+}
+
+function normalizeRoutePath( prefix: string, routePath: string ): string
+{
+    const cleanPrefix = prefix.trim().replace( /^\/+|\/+$/g, '' );
+    const cleanRoute = routePath.trim().replace( /^\/+|\/+$/g, '' );
+
+    if( !cleanPrefix && !cleanRoute )
+    {
+        return '/';
+    }
+
+    if( !cleanPrefix )
+    {
+        return `/${cleanRoute}`;
+    }
+
+    if( !cleanRoute )
+    {
+        return `/${cleanPrefix}`;
+    }
+
+    return `/${cleanPrefix}/${cleanRoute}`;
 }
 
 interface ParsedModuleSummary {
@@ -526,14 +599,50 @@ function isResponseType( type: ts.Type, checker: ts.TypeChecker ): boolean
 {
     const name = type.aliasSymbol?.escapedName?.toString() || type.symbol?.name;
 
-    if( name === 'Response' || name === 'ServerResponse' || name === 'ReadableStream' )
+    if( name === 'Response' || name === 'ServerResponse' || name === 'ReadableStream' || name === 'Buffer' )
     {
         return true;
     }
 
     const typeStr = checker.typeToString( type );
 
-    return typeStr === 'Response' || typeStr === 'ServerResponse' || typeStr === 'ReadableStream';
+    return typeStr === 'Response'
+        || typeStr === 'ServerResponse'
+        || typeStr === 'ReadableStream'
+        || typeStr === 'Buffer'
+        || typeStr.startsWith( 'Buffer<' );
+}
+
+function stripResponseBranches( type: ts.Type, checker: ts.TypeChecker ): ts.Type | undefined
+{
+    if( isResponseType( type, checker ) || isNeverType( type, checker ))
+    {
+        return undefined;
+    }
+
+    if( !type.isUnion())
+    {
+        return type;
+    }
+
+    const remaining = type.types.filter( arm => !isResponseType( arm, checker ) && !isNeverType( arm, checker ));
+
+    if( remaining.length === 0 )
+    {
+        return undefined;
+    }
+
+    if( remaining.length === 1 )
+    {
+        return remaining[0];
+    }
+
+    if( remaining.length === type.types.length )
+    {
+        return type;
+    }
+
+    return ( checker as any ).getUnionType ? ( checker as any ).getUnionType( remaining ) : type;
 }
 
 function isAnyOrUnknownType( type: ts.Type ): boolean
@@ -789,6 +898,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                     if( controllerDec ) 
                     {
                         const controllerName = statement.name?.text || 'Anonymous';
+                        const controllerOpts = extractControllerOptions( controllerDec );
                         const existingCtrl = registry.controllers.get( controllerName );
 
                         if( existingCtrl && existingCtrl.path !== sourceFile.fileName )
@@ -801,10 +911,18 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                         }
                         else if( !existingCtrl )
                         {
-                            registry.controllers.set( controllerName, { path : sourceFile.fileName, injections : new Map() });
+                            registry.controllers.set( controllerName, {
+                                path       : sourceFile.fileName,
+                                injections : new Map(),
+                                scope      : controllerOpts.scope
+                            });
+                        }
+                        else if( controllerOpts.scope !== undefined )
+                        {
+                            existingCtrl.scope = controllerOpts.scope;
                         }
 
-                        const prefix = ( controllerDec.expression as ts.CallExpression ).arguments[0] as ts.StringLiteral;
+                        const prefixPath = controllerOpts.path;
                         const classPublic = hasPublicDecorator( decorators );
                         const classSeo = hasSeoDecorator( decorators );
                         const classInternal = hasInternalDecorator( decorators );
@@ -833,58 +951,94 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                             if( member && ts.isMethodDeclaration( member )) 
                             {
                                 const mDecs = ts.getDecorators( member );
-                                let httpDec: ts.Decorator | null = null;
+                                const httpDecs: ts.Decorator[] = [];
 
-                                if( mDecs ) { for( const d of mDecs ) { if( ts.isCallExpression( d.expression ) && HTTP_METHOD_DECORATORS.includes( d.expression.expression.getText())) { httpDec = d; break } } }
-
-                                if( httpDec ) 
+                                if( mDecs )
                                 {
-                                    const method = ( httpDec.expression as ts.CallExpression ).expression.getText();
-                                    const pathArg = ( httpDec.expression as ts.CallExpression ).arguments[0] as ts.StringLiteral;
-                                    const fullPath = ( prefix?.text || '' ) + ( pathArg?.text || '' );
-
-                                    const methodPublic = hasPublicDecorator( mDecs );
-                                    const methodSeo = hasSeoDecorator( mDecs );
-                                    const methodInternal = hasInternalDecorator( mDecs );
-                                    const isSeo = methodSeo || classSeo;
-                                    const isInternal = methodInternal || classInternal;
-
-                                    if( isSeo && isInternal )
+                                    for( const d of mDecs )
                                     {
-                                        diagnostics.error(
-                                            member,
-                                            DiagnosticCode.DECORATOR_MISUSE,
-                                            `Method "${member.name.getText()}" cannot be both @Seo and @Internal`
-                                        );
+                                        if( ts.isCallExpression( d.expression ) && HTTP_METHOD_DECORATORS.includes( d.expression.expression.getText()))
+                                        {
+                                            httpDecs.push( d );
+                                        }
                                     }
+                                }
 
-                                    const methodCors = extractCorsConfig( mDecs, sourceFile );
-                                    const activeCors = mergeConfigs([ classCors, methodCors ]);
+                                if( httpDecs.length === 0 ){ continue }
 
-                                    const methodSecurity = extractSecurityConfig( mDecs, sourceFile );
-                                    const activeSecurity = mergeConfigs([ classSecurity, methodSecurity ]);
+                                const methodPublic = hasPublicDecorator( mDecs );
+                                const methodSeo = hasSeoDecorator( mDecs );
+                                const methodInternal = hasInternalDecorator( mDecs );
+                                const isSeo = methodSeo || classSeo;
+                                const isInternal = methodInternal || classInternal;
 
-                                    const methodFiles = extractFileConfig( mDecs, sourceFile );
-                                    const activeFiles = mergeFileConfigs([ classFiles, methodFiles ]);
+                                if( isSeo && isInternal )
+                                {
+                                    diagnostics.error(
+                                        member,
+                                        DiagnosticCode.DECORATOR_MISUSE,
+                                        `Method "${member.name.getText()}" cannot be both @Seo and @Internal`
+                                    );
+                                }
 
-                                    const methodReviver = extractReviver( mDecs, sourceFile );
-                                    const activeReviver = methodReviver !== undefined ? methodReviver : classReviver;
+                                const methodCors = extractCorsConfig( mDecs, sourceFile );
+                                const activeCors = mergeConfigs([ classCors, methodCors ]);
 
-                                    const methodResponseMode = extractResponseMode( mDecs );
-                                    const activeResponseMode = methodResponseMode !== undefined ? methodResponseMode : classResponseMode;
+                                const methodSecurity = extractSecurityConfig( mDecs, sourceFile );
+                                const activeSecurity = mergeConfigs([ classSecurity, methodSecurity ]);
 
-                                    // Same merge rules as class-over-base, one level down.
-                                    const activeGuards = ( methodPublic || classPublic )
-                                        ? []
-                                        : applyDirectives( classMeta.guards, collector.guardDirectives( mDecs ), guardName );
-                                    const activeInterceptors = applyDirectives( classMeta.interceptors, collector.interceptorDirectives( mDecs ), byName );
-                                    const activeMiddlewares = applyDirectives( classMeta.middlewares, collector.middlewareDirectives( mDecs ), byName );
-                                    const paramsMetadata = collector.resolveParamsMetadata( member.parameters, method === 'Ws' );
+                                const methodFiles = extractFileConfig( mDecs, sourceFile );
+                                const activeFiles = mergeFileConfigs([ classFiles, methodFiles ]);
+
+                                const methodReviver = extractReviver( mDecs, sourceFile );
+                                const activeReviver = methodReviver !== undefined ? methodReviver : classReviver;
+
+                                const methodResponseMode = extractResponseMode( mDecs );
+                                const activeResponseMode = methodResponseMode !== undefined ? methodResponseMode : classResponseMode;
+
+                                // Same merge rules as class-over-base, one level down.
+                                const activeGuards = ( methodPublic || classPublic )
+                                    ? []
+                                    : applyDirectives( classMeta.guards, collector.guardDirectives( mDecs ), guardName );
+                                const activeInterceptors = applyDirectives( classMeta.interceptors, collector.interceptorDirectives( mDecs ), byName );
+                                const activeMiddlewares = applyDirectives( classMeta.middlewares, collector.middlewareDirectives( mDecs ), byName );
+                                const returned = unwrapReturnType( member, checker );
+
+                                if( isSeo && returned && !isSeoCompatibleReturnType( returned.type, checker ))
+                                {
+                                    const returnTypeStr = checker.typeToString( returned.type );
+                                    diagnostics.error(
+                                        member,
+                                        DiagnosticCode.INVALID_SIGNATURE,
+                                        `Method "${member.name.getText()}" decorated with @Seo must return SeoForward | void`
+                                        + `${returned.isPromise ? ' (or Promise of that)' : ''}. Found: `
+                                        + `${returned.isPromise ? 'Promise<' + returnTypeStr + '>' : returnTypeStr}`
+                                    );
+                                }
+
+                                for( const httpDec of httpDecs )
+                                {
+                                    const httpCall = httpDec.expression as ts.CallExpression;
+                                    const method = httpCall.expression.getText();
+                                    const pathArg = httpCall.arguments[0];
+                                    const routePath = pathArg && ( ts.isStringLiteral( pathArg ) || ts.isNoSubstitutionTemplateLiteral( pathArg ))
+                                        ? pathArg.text
+                                        : '';
+
+                                    const kind = METHOD_KINDS[method];
+                                    const httpMethod = kind ? kind.httpMethod : method.toUpperCase();
+                                    const isSse = kind?.meta === 'sse';
+                                    const isWs = kind?.meta === 'ws';
+                                    const isRpc = kind?.meta === 'rpc' || kind?.meta === 'event';
+                                    const isEvent = kind?.meta === 'event';
+                                    const fullPath = isRpc
+                                        ? ( prefixPath + routePath )
+                                        : normalizeRoutePath( prefixPath, routePath );
+
+                                    const paramsMetadata = collector.resolveParamsMetadata( member.parameters, isWs );
 
                                     if( method === 'Head' ) 
                                     {
-                                        const returned = unwrapReturnType( member, checker );
-
                                         if( returned && !isVoidType( returned.type, checker )) 
                                         {
                                             const returnTypeStr = checker.typeToString( returned.type );
@@ -896,55 +1050,31 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                         }
                                     }
 
-                                    const kind = METHOD_KINDS[method];
-                                    const httpMethod = kind ? kind.httpMethod : method.toUpperCase();
-                                    const isSse = kind?.meta === 'sse';
-                                    const isWs = kind?.meta === 'ws';
-                                    const isRpc = kind?.meta === 'rpc' || kind?.meta === 'event';
-                                    const isEvent = kind?.meta === 'event';
                                     let wsOptions: any = undefined;
 
-                                    if( isWs && ts.isCallExpression( httpDec.expression ) && httpDec.expression.arguments.length > 1 ) 
+                                    if( isWs && httpCall.arguments.length > 1 ) 
                                     {
-                                        wsOptions = parseExpression( httpDec.expression.arguments[1], sourceFile );
+                                        wsOptions = parseExpression( httpCall.arguments[1], sourceFile );
                                     }
 
                                     let returnTypeValidatorHash = '';
                                     let returnTypeSerializerHash = '';
                                     const branchSerializers: string[] = [];
-                                    const returned = unwrapReturnType( member, checker );
 
-                                    if( returned ) 
+                                    if( returned && !isSeo ) 
                                     {
                                         const returnType = returned.type;
-                                        const returnTypeStr = checker.typeToString( returnType );
                                         const isVoid = isVoidType( returnType, checker );
                                         const isResponse = isResponseType( returnType, checker );
                                         const isNever = isNeverType( returnType, checker );
 
-                                        if( isSeo )
+                                        if( !isVoid && !isResponse && !isNever && !isWs )
                                         {
-                                            if( !isSeoCompatibleReturnType( returnType, checker ))
-                                            {
-                                                diagnostics.error(
-                                                    member,
-                                                    DiagnosticCode.INVALID_SIGNATURE,
-                                                    `Method "${member.name.getText()}" decorated with @Seo must return SeoForward | void`
-                                                    + `${returned.isPromise ? ' (or Promise of that)' : ''}. Found: `
-                                                    + `${returned.isPromise ? 'Promise<' + returnTypeStr + '>' : returnTypeStr}`
-                                                );
-                                            }
-                                        }
-                                        else if( !isVoid && !isResponse && !isNever && !isWs )
-                                        {
-                                            let typeForValidator: ts.Type | undefined = returnType;
+                                            const typeForValidator: ts.Type | undefined = isSse
+                                                ? unwrapSsePayloadType( returnType, checker )
+                                                : stripResponseBranches( returnType, checker );
 
-                                            if( isSse )
-                                            {
-                                                typeForValidator = unwrapSsePayloadType( returnType, checker );
-                                            }
-
-                                            if( typeForValidator )
+                                            if( typeForValidator && !isVoidType( typeForValidator, checker ))
                                             {
                                                 const mode = ( activeResponseMode || 'strip' ) as ValidationMode;
                                                 const typeHash = generateHash( typeForValidator, checker );
@@ -972,11 +1102,12 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                                         if( returnStmt.expression )
                                                         {
                                                             const rawBType = unwrapTypeIfPromise( checker.getTypeAtLocation( returnStmt.expression ), checker );
-                                                            const bType = member.type
+                                                            const resolvedBType = member.type
                                                                 ? resolveDeclaredBranchType( rawBType, returned.type, checker )
                                                                 : rawBType;
+                                                            const bType = stripResponseBranches( resolvedBType, checker );
 
-                                                            if( !isVoidType( bType, checker ) && !isResponseType( bType, checker ) && !isNeverType( bType, checker ) && !isAnyOrUnknownType( bType ))
+                                                            if( bType && !isVoidType( bType, checker ) && !isResponseType( bType, checker ) && !isNeverType( bType, checker ) && !isAnyOrUnknownType( bType ))
                                                             {
                                                                 const bHash = generateHash( bType, checker );
 
@@ -1033,7 +1164,6 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                     {
                                         endpoint.branchSerializers = branchSerializers;
                                     }
-
 
                                     if( isSse ) 
                                     {

@@ -14,6 +14,8 @@ import { upgradeQuery, isValidWsHandshakeKey, truncateWsReason } from './ws-upgr
 
 const EMPTY_BUFFER = Buffer.alloc( 0 );
 const MAX_BUFFERED_WS_MESSAGES = 32;
+const DEFAULT_MAX_WS_BACKPRESSURE = 16 * 1024 * 1024;
+const WS_CLOSE_FLUSH_TIMEOUT_MS = 50;
 const MAX_HOST_CACHE_SIZE = 64;
 const validatedHostCache = new Map<string, string>();
 
@@ -400,7 +402,7 @@ export class NodeAdapter implements ServerAdapter
             }
             catch
             {
-                if( !res.headersSent && !res.destroyed )
+                if( !res.headersSent && !res.destroyed && !res.writableEnded )
                 {
                     res.statusCode = 500;
                     res.end( 'Internal Server Error' );
@@ -408,6 +410,18 @@ export class NodeAdapter implements ServerAdapter
 
                 return;
             }
+
+            if( res.destroyed || res.writableEnded )
+            {
+                if( response.body && !hasDirectResponseBody( response ))
+                {
+                    try { void response.body.cancel()?.catch(() => undefined ) }
+                    catch{ /* ignore */ }
+                }
+
+                return;
+            }
+
             res.statusCode = response.status;
             let hasSetCookie = false;
 
@@ -453,6 +467,17 @@ export class NodeAdapter implements ServerAdapter
             {
                 // Pipe Fetch body → Node response with backpressure (no full buffering).
                 const nodeBody = Readable.fromWeb( response.body as any );
+
+                // Attach an error handler on `res` so `res.destroy(err)` never triggers an unhandled
+                // EventEmitter `'error'` (`uncaughtException`) on mid-stream / SSE errors.
+                if( typeof res.on === 'function' && ( typeof res.listenerCount !== 'function' || res.listenerCount( 'error' ) === 0 ))
+                {
+                    res.on( 'error', () =>
+                    {
+                        if( !nodeBody.destroyed ){ nodeBody.destroy() }
+                    });
+                }
+
                 nodeBody.on( 'error', ( err: Error ) =>
                 {
                     if( !res.destroyed ){ res.destroy( err ) }
@@ -655,7 +680,7 @@ export class NodeAdapter implements ServerAdapter
 
         const wsVersion = request.headers.get( 'sec-websocket-version' );
 
-        if( wsVersion !== null && !wsVersion.split( ',' ).some( v => v.trim() === '13' ))
+        if( !wsVersion || !wsVersion.split( ',' ).some( v => v.trim() === '13' ))
         {
             return new Response( 'Unsupported Sec-WebSocket-Version', {
                 status  : 426,
@@ -756,7 +781,7 @@ class NodeServerWebSocket
         public headers: Headers,
         public params: Record<string, string>,
         public query: Record<string, string>,
-        private wsOptions?: WsHeartbeatOptions & { maxPayload? : number }
+        private wsOptions?: WsHeartbeatOptions & { maxPayload? : number, maxBackpressure? : number }
     ) 
     {
         this.heartbeat = new WsHeartbeat({
@@ -784,6 +809,8 @@ class NodeServerWebSocket
 
         this.socket.on( 'data', ( data: Buffer ) => 
         {
+            if( this.closed ){ return }
+
             this.rx_buffer.append( data );
             WebsocketFrame.read( this.rx_buffer, emit, { maxPayload : this.wsOptions?.maxPayload }, this.frameState );
         });
@@ -852,9 +879,9 @@ class NodeServerWebSocket
         }
     }
 
-    private flushTx(): void
+    private flushTx( ignoreBackpressure = false ): boolean
     {
-        if( this.tx_buffer.length === 0 ) { return }
+        if( this.tx_buffer.length === 0 ) { return true }
 
         const chunks = this.tx_buffer.splice( 0, this.tx_buffer.length );
 
@@ -862,14 +889,39 @@ class NodeServerWebSocket
         {
             this.socket.write( chunk );
         }
+
+        if( !ignoreBackpressure )
+        {
+            const maxBackpressure = this.wsOptions?.maxBackpressure ?? DEFAULT_MAX_WS_BACKPRESSURE;
+
+            if( maxBackpressure > 0 && typeof this.socket.writableLength === 'number' && this.socket.writableLength > maxBackpressure )
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     send( data: any, options: { opcode? : number } = {}) 
     {
         if( this.closed ){ return }
 
+        const maxBackpressure = this.wsOptions?.maxBackpressure ?? DEFAULT_MAX_WS_BACKPRESSURE;
+
+        if( maxBackpressure > 0 && typeof this.socket.writableLength === 'number' && this.socket.writableLength > maxBackpressure )
+        {
+            this.close( 1008, 'Backpressure limit exceeded' );
+
+            return;
+        }
+
         WebsocketFrame.write( this.tx_buffer, data, options );
-        this.flushTx();
+
+        if( !this.flushTx())
+        {
+            this.close( 1008, 'Backpressure limit exceeded' );
+        }
     }
 
     private finalizeClose( code?: number, reason?: string, sendCloseFrame = true )
@@ -880,6 +932,7 @@ class NodeServerWebSocket
         this.heartbeat.stop();
 
         const safeReason = reason ? truncateWsReason( reason ) : '';
+        let closeFrameWritten = false;
 
         if( sendCloseFrame && !this.socket.destroyed && this.socket.writable !== false )
         {
@@ -894,20 +947,65 @@ class NodeServerWebSocket
                     payload = Buffer.concat([payload, Buffer.from( safeReason, 'utf8' )]);
                 }
             }
-        
+
             try 
             {
                 WebsocketFrame.write( this.tx_buffer, payload, { opcode : 0x08 });
-                this.flushTx();
+                this.flushTx( true );
+                closeFrameWritten = true;
             }
             catch ( e ) {}
         }
 
         try
         {
-            this.socket.end();
-            this.socket.destroy();
-            this.socket.removeAllListeners();
+            if( closeFrameWritten && !this.socket.destroyed && typeof this.socket.end === 'function' )
+            {
+                const sock = this.socket;
+                const destroyTimer = setTimeout(() =>
+                {
+                    try
+                    {
+                        if( !sock.destroyed ){ sock.destroy() }
+                        sock.removeAllListeners?.();
+                    }
+                    catch
+                    {
+                        // ignore destroy error
+                    }
+                }, WS_CLOSE_FLUSH_TIMEOUT_MS );
+                destroyTimer.unref?.();
+
+                if( typeof sock.once === 'function' )
+                {
+                    sock.once( 'close', () =>
+                    {
+                        clearTimeout( destroyTimer );
+                        sock.removeAllListeners?.();
+                    });
+                }
+
+                sock.end(() =>
+                {
+                    clearTimeout( destroyTimer );
+
+                    try
+                    {
+                        if( !sock.destroyed ){ sock.destroy() }
+                        sock.removeAllListeners?.();
+                    }
+                    catch
+                    {
+                        // ignore destroy error
+                    }
+                });
+            }
+            else
+            {
+                this.socket.end?.();
+                this.socket.destroy?.();
+                this.socket.removeAllListeners?.();
+            }
         }
         catch ( e ) {}
 

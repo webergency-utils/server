@@ -24,6 +24,7 @@ export interface RawBodyCarrier extends BodyCheckCarrier
     headers : {
         get( name: string ): string | null
     }
+    signal? : AbortSignal
     arrayBuffer(): Promise<ArrayBuffer>
 }
 
@@ -130,11 +131,20 @@ export function requestLikelyHasBody( req: BodyCheckCarrier ): boolean
 
     if( contentLength !== null )
     {
-        const n = parseInt( contentLength, 10 );
-
-        if( !Number.isNaN( n ))
+        try
         {
-            return n > 0;
+            const n = parseContentLength( contentLength );
+
+            if( n !== undefined )
+            {
+                return n > 0;
+            }
+        }
+        catch
+        {
+            // Malformed Content-Length (e.g. '0abc') must not short-circuit to false
+            // and bypass allowedContentTypes checks.
+            return true;
         }
     }
 
@@ -313,21 +323,66 @@ function concatChunks( chunks: Uint8Array[], total: number ): ArrayBuffer
     return out.buffer;
 }
 
-/**
- * Read a Request body stream while capping total bytes in memory.
- * Cancels the stream as soon as the limit is exceeded.
- */
-async function readStreamWithLimit( body: ReadableStream<Uint8Array>, limit: number, maxSize: string | number ): Promise<ArrayBuffer>
+function createBodyAbortError(): Error
 {
+    return Object.assign( new Error( 'Request aborted' ), { status : 408, name : 'AbortError' });
+}
+
+/**
+ * Read a Request body stream while capping total bytes in memory and honoring AbortSignal.
+ * Cancels the stream as soon as the limit is exceeded or the signal aborts.
+ */
+async function readStreamWithLimit(
+    body: ReadableStream<Uint8Array>,
+    limit: number | undefined,
+    maxSize: string | number,
+    signal?: AbortSignal
+): Promise<ArrayBuffer>
+{
+    if( signal?.aborted )
+    {
+        await body.cancel().catch(() => undefined );
+
+        throw createBodyAbortError();
+    }
+
     const reader = body.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
+
+    let rejectOnAbort: (( err: Error ) => void ) | undefined;
+    const abortPromise = signal
+        ? new Promise<never>(( _resolve, reject ) =>
+        {
+            rejectOnAbort = reject;
+        })
+        : undefined;
+
+    const onAbort = () =>
+    {
+        rejectOnAbort?.( createBodyAbortError());
+        void reader.cancel().catch(() => undefined );
+    };
+
+    signal?.addEventListener( 'abort', onAbort, { once : true });
 
     try
     {
         for( ;; )
         {
-            const { done, value } = await reader.read();
+            if( signal?.aborted )
+            {
+                throw createBodyAbortError();
+            }
+
+            const { done, value } = abortPromise
+                ? await Promise.race([ reader.read(), abortPromise ])
+                : await reader.read();
+
+            if( signal?.aborted )
+            {
+                throw createBodyAbortError();
+            }
 
             if( done ){ break }
 
@@ -335,7 +390,7 @@ async function readStreamWithLimit( body: ReadableStream<Uint8Array>, limit: num
 
             total += value.byteLength;
 
-            if( total > limit )
+            if( limit !== undefined && total > limit )
             {
                 await reader.cancel().catch(() => undefined );
                 payloadTooLarge( maxSize );
@@ -346,17 +401,36 @@ async function readStreamWithLimit( body: ReadableStream<Uint8Array>, limit: num
     }
     finally
     {
-        reader.releaseLock();
+        signal?.removeEventListener( 'abort', onAbort );
+
+        try { reader.releaseLock() }
+        catch{ /* already released */ }
     }
 
     return concatChunks( chunks, total );
 }
 
 /**
- * Stateless raw-body stream reader enforcing `Content-Length` validation and `maxBodySize`.
+ * Stateless raw-body stream reader enforcing `Content-Length` validation, `maxBodySize`, and `AbortSignal`.
  */
-export async function readRawBody( req: RawBodyCarrier, securityConfig?: SecurityOptions ): Promise<ArrayBuffer>
+export async function readRawBody(
+    req: RawBodyCarrier,
+    securityConfig?: SecurityOptions,
+    signal?: AbortSignal
+): Promise<ArrayBuffer>
 {
+    const effectiveSignal = signal ?? req.signal;
+
+    if( effectiveSignal?.aborted )
+    {
+        if( req.body != null && typeof ( req.body as ReadableStream<Uint8Array> ).cancel === 'function' )
+        {
+            await ( req.body as ReadableStream<Uint8Array> ).cancel().catch(() => undefined );
+        }
+
+        throw createBodyAbortError();
+    }
+
     const { limit, label } = resolveBodyLimit( securityConfig );
     const declared = parseContentLength( req.headers.get( 'content-length' ));
 
@@ -365,14 +439,40 @@ export async function readRawBody( req: RawBodyCarrier, securityConfig?: Securit
         payloadTooLarge( label );
     }
 
-    // Prefer streaming when a size cap is set so chunked/omitted Content-Length
-    // cannot force the entire payload into memory before rejection.
-    if( limit !== undefined && req.body != null && typeof ( req.body as ReadableStream<Uint8Array> ).getReader === 'function' )
+    // Prefer streaming when a size cap or abort signal is active so chunked/Slowloris
+    // reads cannot force unbounded buffering or outlive request timeouts.
+    if(( limit !== undefined || effectiveSignal !== undefined ) && req.body != null && typeof ( req.body as ReadableStream<Uint8Array> ).getReader === 'function' )
     {
-        return readStreamWithLimit( req.body as ReadableStream<Uint8Array>, limit, label );
+        return readStreamWithLimit( req.body as ReadableStream<Uint8Array>, limit, label, effectiveSignal );
     }
 
-    const buffer = await req.arrayBuffer();
+    let buffer: ArrayBuffer;
+
+    if( effectiveSignal )
+    {
+        let onAbort: (() => void ) | undefined;
+        const abortPromise = new Promise<never>(( _resolve, reject ) =>
+        {
+            onAbort = () => reject( createBodyAbortError());
+            effectiveSignal.addEventListener( 'abort', onAbort, { once : true });
+        });
+
+        try
+        {
+            buffer = await Promise.race([ req.arrayBuffer(), abortPromise ]);
+        }
+        finally
+        {
+            if( onAbort )
+            {
+                effectiveSignal.removeEventListener( 'abort', onAbort );
+            }
+        }
+    }
+    else
+    {
+        buffer = await req.arrayBuffer();
+    }
 
     if( limit !== undefined && buffer.byteLength > limit )
     {

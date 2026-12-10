@@ -31,11 +31,27 @@ interface Bucket {
     prevCount   : number
 }
 
+const MAX_WINDOW_CACHE_ENTRIES = 256;
 const windowCache = new Map<string, number>();
+
+function setWindowCache( key: string, value: number ): void
+{
+    if( windowCache.size >= MAX_WINDOW_CACHE_ENTRIES )
+    {
+        const oldest = windowCache.keys().next().value;
+
+        if( oldest !== undefined ){ windowCache.delete( oldest ) }
+    }
+
+    windowCache.set( key, value );
+}
 
 export function parseWindow( window: string | number | undefined ): number
 {
-    if( typeof window === 'number' ){ return window }
+    if( typeof window === 'number' )
+    {
+        return Number.isFinite( window ) && window > 0 ? window : DEFAULT_WINDOW_MS;
+    }
 
     if( typeof window !== 'string' ){ return DEFAULT_WINDOW_MS }
 
@@ -47,7 +63,7 @@ export function parseWindow( window: string | number | undefined ): number
 
     if( !match )
     {
-        windowCache.set( window, DEFAULT_WINDOW_MS );
+        setWindowCache( window, DEFAULT_WINDOW_MS );
 
         return DEFAULT_WINDOW_MS;
     }
@@ -58,9 +74,10 @@ export function parseWindow( window: string | number | undefined ): number
     if( match[2] === 's' ){ ms = value * 1000 }
     else if( match[2] === 'm' ){ ms = value * 60000 }
 
-    windowCache.set( window, ms );
+    const resolved = ms > 0 && Number.isFinite( ms ) ? ms : DEFAULT_WINDOW_MS;
+    setWindowCache( window, resolved );
 
-    return ms;
+    return resolved;
 }
 
 /**

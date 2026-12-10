@@ -30,13 +30,44 @@ export function generateManifestCode( registry: ProjectRegistry, controllerMap: 
 
     // Custom constraint/transform helpers must already be imported by the emitting file;
     // validator/parser/serializer expressions reference them by bare identifier.
-    if( registry.validators.size > 0 || registry.parsers.size > 0 || registry.serializers.size > 0 )
+    const runtimeMods: Array<{ ident : string, module : string }> = [];
+
+    if( registry.validators.size > 0 )
     {
-        imports += 'import * as __tcRuntime from \'@webergency-utils/typechecker/runtime\';\n';
+        runtimeMods.push({ ident : '__tcValidators', module : '@webergency-utils/typechecker/runtime/validators' });
+    }
+
+    if( registry.parsers.size > 0 )
+    {
+        runtimeMods.push({ ident : '__tcParse', module : '@webergency-utils/typechecker/runtime/parse' });
+    }
+
+    if( registry.serializers.size > 0 )
+    {
+        runtimeMods.push({ ident : '__tcSerialize', module : '@webergency-utils/typechecker/runtime/serialize' });
+    }
+
+    if( runtimeMods.length === 1 )
+    {
+        imports += `import * as __tcRuntime from '${runtimeMods[0].module}';\n`;
 
         if( registry.validators.size > 0 )
         {
             imports += 'const validators = __tcRuntime.validators;\n';
+        }
+    }
+    else if( runtimeMods.length > 1 )
+    {
+        for( const mod of runtimeMods )
+        {
+            imports += `import * as ${mod.ident} from '${mod.module}';\n`;
+        }
+
+        imports += `const __tcRuntime = { ${runtimeMods.map( m => `...${m.ident}` ).join( ', ' )} };\n`;
+
+        if( registry.validators.size > 0 )
+        {
+            imports += 'const validators = __tcValidators.validators;\n';
         }
     }
 
@@ -172,7 +203,12 @@ export function objectToExpression( obj: any ): ts.Expression
 
     if( typeof obj === 'string' ) { return ts.factory.createStringLiteral( obj ) }
 
-    if( typeof obj === 'number' ) { return ts.factory.createNumericLiteral( obj.toString()) }
+    if( typeof obj === 'number' )
+    {
+        return obj < 0
+            ? ts.factory.createPrefixUnaryExpression( ts.SyntaxKind.MinusToken, ts.factory.createNumericLiteral( String( -obj )))
+            : ts.factory.createNumericLiteral( String( obj ));
+    }
 
     if( typeof obj === 'boolean' ) { return obj ? ts.factory.createTrue() : ts.factory.createFalse() }
 

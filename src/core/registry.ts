@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'async_hooks';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EndpointMetadata } from './types.js';
 import { Scope } from '../decorators.js';
 import { Context } from './context.js';
@@ -38,6 +38,10 @@ export function scopedKey( token: string, moduleInstance?: any ): string
     return `${token}::${moduleInstance ? moduleInstance.name : 'global'}`;
 }
 
+/**
+ * Per-server metadata and dependency-injection container storing registered modules,
+ * providers, controllers, guards, interceptors, endpoints, and resolved instances.
+ */
 export class ApplicationRegistry
 {
     endpoints            : EndpointMetadata[] = [];
@@ -553,16 +557,38 @@ export class ApplicationRegistry
 
         instance.__webergencyOnInitDone = true;
 
-        return Promise.resolve( instance.onInit()).then(() => undefined );
+        try
+        {
+            const res = instance.onInit();
+
+            if( res && typeof res.then === 'function' )
+            {
+                return Promise.resolve( res ).then(
+                    () => undefined,
+                    ( err ) =>
+                    {
+                        instance.__webergencyOnInitDone = false;
+
+                        throw err;
+                    }
+                );
+            }
+        }
+        catch( err )
+        {
+            instance.__webergencyOnInitDone = false;
+
+            throw err;
+        }
     }
 
     /**
      * Remember an instance for onDestroy: on the active request if any, otherwise on the
-     * process ephemeral set (app shutdown).
+     * process ephemeral set (app shutdown). Only instances with an `onDestroy` hook are tracked.
      */
     private trackEphemeral( instance: any, token: string ): void
     {
-        if( !instance || typeof instance !== 'object' ){ return }
+        if( !instance || typeof instance !== 'object' || typeof instance.onDestroy !== 'function' ){ return }
 
         const ctx = Context.get();
 
@@ -1099,7 +1125,7 @@ export class ApplicationRegistry
 
             if( instance === SYNC_BAILOUT ){ return SYNC_BAILOUT }
 
-            if( instance && typeof instance === 'object' )
+            if( instance && typeof instance === 'object' && typeof instance.onDestroy === 'function' )
             {
                 if( activeCtx )
                 {
@@ -1268,15 +1294,28 @@ export class ApplicationRegistry
 
             const createPromise = ( async () =>
             {
+                let stored = false;
+                let instance: any;
+
                 try
                 {
-                    const instance = await this.instantiateProvider( token, binding.provider, binding.declaringModule, nextStack );
+                    instance = await this.instantiateProvider( token, binding.provider, binding.declaringModule, nextStack );
                     requestStore.set( cacheKey, instance );
+                    stored = true;
                     const initPromise = this.runOnInit( instance );
 
                     if( initPromise ){ await initPromise }
 
                     return instance;
+                }
+                catch( err )
+                {
+                    if( stored && requestStore.get( cacheKey ) === instance )
+                    {
+                        requestStore.delete( cacheKey );
+                    }
+
+                    throw err;
                 }
                 finally
                 {
@@ -1367,11 +1406,14 @@ export class ApplicationRegistry
 
         const createSingleton = ( async () =>
         {
+            let stored = false;
+            let instance: any;
+
             try
             {
                 // Cache before onInit so circular proxies can see the instance; non-cyclic
                 // waiters on inflightSingletons still block until onInit completes.
-                const instance = await this.instantiateProvider(
+                instance = await this.instantiateProvider(
                     token,
                     binding.provider,
                     ownerModule,
@@ -1380,6 +1422,7 @@ export class ApplicationRegistry
 
                 if( ownerModule ){ ownerModule.instances.set( token, instance ) }
                 this.instances.set( ownerKey, instance );
+                stored = true;
                 const initPromise = this.runOnInit( instance );
 
                 if( initPromise ){ await initPromise }
@@ -1387,6 +1430,23 @@ export class ApplicationRegistry
                 this.syncLegacyCompatibility( token, instance );
 
                 return instance;
+            }
+            catch( err )
+            {
+                if( stored )
+                {
+                    if( ownerModule && ownerModule.instances.get( token ) === instance )
+                    {
+                        ownerModule.instances.delete( token );
+                    }
+
+                    if( this.instances.get( ownerKey ) === instance )
+                    {
+                        this.instances.delete( ownerKey );
+                    }
+                }
+
+                throw err;
             }
             finally
             {
@@ -1541,6 +1601,23 @@ export class ApplicationRegistry
 
         if( REVERSE_ORDER_HOOKS.has( hookName )){ instances.reverse() }
 
+        if( hookName === 'onDestroy' )
+        {
+            for( const instance of instances )
+            {
+                try
+                {
+                    await ApplicationRegistry.destroyInstance( instance );
+                }
+                catch( err )
+                {
+                    console.error( '[onDestroy]', err );
+                }
+            }
+
+            return;
+        }
+
         for( const instance of instances )
         {
             if( instance && typeof instance[hookName] === 'function' )
@@ -1569,8 +1646,13 @@ export class ApplicationRegistry
     }
 }
 
-const registryAls = new AsyncLocalStorage<ApplicationRegistry>();
+const REGISTRY_STORAGE_KEY = Symbol.for( 'webergency.server.registryStorage' );
+const registryAls: AsyncLocalStorage<ApplicationRegistry> = (
+    ( globalThis as any )[REGISTRY_STORAGE_KEY]
+    ?? (( globalThis as any )[REGISTRY_STORAGE_KEY] = new AsyncLocalStorage<ApplicationRegistry>())
+);
 
+/** Runs `fn` with `registry` bound as the active async-local {@link ApplicationRegistry}. */
 export function runWithRegistry<T>( registry: ApplicationRegistry, fn: () => T ): T
 {
     if( tryGetRegistry() === registry )
@@ -1581,6 +1663,10 @@ export function runWithRegistry<T>( registry: ApplicationRegistry, fn: () => T )
     return registryAls.run( registry, fn );
 }
 
+/**
+ * Returns the active {@link ApplicationRegistry} from the current request or async context.
+ * Throws if called outside `Server.start()`, `Server.fetch()`, or `runWithRegistry()`.
+ */
 export function getRegistry(): ApplicationRegistry
 {
     const registry = Context.get()?.registry ?? registryAls.getStore();
@@ -1593,6 +1679,7 @@ export function getRegistry(): ApplicationRegistry
     return registry;
 }
 
+/** Returns the active {@link ApplicationRegistry}, or `undefined` when none is bound. */
 export function tryGetRegistry(): ApplicationRegistry | undefined
 {
     return Context.get()?.registry ?? registryAls.getStore();

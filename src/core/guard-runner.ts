@@ -95,7 +95,8 @@ export async function invokeGuards(
                     options.securityConfig,
                     guardModule,
                     websocket,
-                    resBag
+                    resBag,
+                    true
                 ));
             }
             else
@@ -103,6 +104,8 @@ export async function invokeGuards(
                 args.push( g.resolvers[resolverIdx++]);
             }
         }
+
+        if( !options.ctx.success ){ return }
 
         await guardMethod.apply( guardInstance, args.length > 0 ? args : g.resolvers );
     }

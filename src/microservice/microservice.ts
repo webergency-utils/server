@@ -3,10 +3,16 @@ import { bootstrapRegistry, BootstrapOptions } from '../core/bootstrap.js';
 import { RequestProcessor } from '../core/request-processor.js';
 import { MicroserviceAdapter, MicroserviceNoReply } from './adapter.js';
 
+/** Configuration options for {@link Microservice}. */
 export type MicroserviceOptions = BootstrapOptions & {
+    /** Expose raw `err.message` on 5xx RPC error replies when `err.data` is absent. Defaults to `false`. */
     exposeErrors? : boolean
 };
 
+/**
+ * RPC and event microservice host that dispatches `@MessagePattern` and `@EventPattern`
+ * handlers over a {@link MicroserviceAdapter} using an isolated {@link ApplicationRegistry}.
+ */
 export class Microservice 
 {
     public readonly registry = new ApplicationRegistry();
@@ -28,6 +34,7 @@ export class Microservice
         }
     }
 
+    /** Bootstraps modules, resolves providers, and indexes RPC handlers once per instance. */
     public async ensureReady()
     {
         if( this.bootstrapped ){ return }
@@ -70,6 +77,7 @@ export class Microservice
         }
     }
 
+    /** Bootstraps the registry and starts listening for incoming messages on the configured adapter. */
     async start(): Promise<void> 
     {
         await this.ensureReady();
@@ -123,11 +131,25 @@ export class Microservice
                     }
                     catch ( err: any ) 
                     {
-                        if( err.data ) 
+                        if( err && typeof err === 'object' && err.data ) 
                         {
                             throw err;
                         }
-                        throw new Error( err.message || 'Internal RPC error', { cause : err });
+
+                        const status = err && typeof err === 'object' && typeof err.status === 'number'
+                            ? err.status
+                            : undefined;
+                        const message = err && typeof err === 'object' && typeof err.message === 'string' && err.message
+                            ? err.message
+                            : 'Internal RPC error';
+                        const wrapped = new Error( message, { cause : err });
+
+                        if( status !== undefined )
+                        {
+                            ( wrapped as any ).status = status;
+                        }
+
+                        throw wrapped;
                     }
                 });
             }
@@ -146,6 +168,7 @@ export class Microservice
         });
     }
 
+    /** Stops accepting new RPC traffic, drains active handlers up to `timeoutMs`, closes the adapter, and destroys providers. */
     async shutdown( timeoutMs = 10000 ): Promise<void> 
     {
         this.isShuttingDown = true;

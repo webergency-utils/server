@@ -100,7 +100,9 @@ describe( 'NodeAdapter', () =>
         {
             // Arrange
             const adapter = new NodeAdapter();
-            const req = new Request( 'http://localhost/ws' ) as any;
+            const req = new Request( 'http://localhost/ws', {
+                headers : { 'sec-websocket-version' : '13' }
+            }) as any;
             req.nodeSocket = createMockSocket();
 
             // Act
@@ -125,7 +127,7 @@ describe( 'NodeAdapter', () =>
 
             const key = 'dGhlIHNhbXBsZSBub25jZQ==';
             const req = new Request( 'http://localhost/ws?x=1', {
-                headers : { 'sec-websocket-key' : key }
+                headers : { 'sec-websocket-key' : key, 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.from([ 0x01 ]);
@@ -171,7 +173,7 @@ describe( 'NodeAdapter', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(() => {});
 
             const req = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.alloc( 0 );
@@ -201,7 +203,7 @@ describe( 'NodeAdapter', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(( _m, c ) => { conn = c });
 
             const req = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.alloc( 0 );
@@ -240,7 +242,7 @@ describe( 'NodeAdapter', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(() => {});
 
             const req = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.alloc( 0 );
@@ -268,7 +270,7 @@ describe( 'NodeAdapter', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(() => {});
 
             const req = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.alloc( 0 );
@@ -282,6 +284,7 @@ describe( 'NodeAdapter', () =>
 
             // Act
             await vi.advanceTimersByTimeAsync( 100 );
+            await vi.advanceTimersByTimeAsync( 50 );
             await vi.advanceTimersByTimeAsync( 50 );
 
             // Assert
@@ -306,7 +309,7 @@ describe( 'NodeAdapter', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(() => {});
 
             const req = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.alloc( 0 );
@@ -335,7 +338,7 @@ describe( 'NodeAdapter', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(() => {});
 
             const req = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.alloc( 0 );
@@ -365,7 +368,7 @@ describe( 'NodeAdapter', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(( _m, c ) => { conn = c });
 
             const req = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req.nodeSocket = socket;
             req.nodeHead = Buffer.alloc( 0 );
@@ -395,7 +398,7 @@ describe( 'NodeAdapter', () =>
             let conn2 : any;
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(( _m, c ) => { conn2 = c });
             const req2 = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as any;
             req2.nodeSocket = socket2;
             req2.nodeHead = Buffer.alloc( 0 );

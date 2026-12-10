@@ -7,8 +7,11 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import * as __tcRuntime from "@webergency-utils/typechecker/runtime";
-const validators = __tcRuntime.validators;
+import * as __tcValidators from "@webergency-utils/typechecker/runtime/validators";
+import * as __tcParse from "@webergency-utils/typechecker/runtime/parse";
+import * as __tcSerialize from "@webergency-utils/typechecker/runtime/serialize";
+const __tcRuntime = { ...__tcValidators, ...__tcParse, ...__tcSerialize };
+const validators = __tcValidators.validators;
 const __val_473287f8298dba71 = (v, path, ctx) => { v = validators.string(v, path, ctx); if (ctx.transform && ctx.success)
     v = validators.applyOptionTransform(v, path, ctx, [], "string"); return v; };
 const __val_12886f9d00055adf = (v, path, ctx) => { v = validators.number(v, path, ctx); if (ctx.transform && ctx.success)
@@ -342,7 +345,7 @@ const __val_90890888e6bfda64 = ((keys, props) => (v, path, ctx) => {
     ["pass", false, __val_f3e2de7e156a96e1],
     ["age", false, __val_17a5c4c8a16af9e2]
 ]);
-const __val_b94cea534dad9b57 = (v, path, ctx) => {
+const __val_419b6ff45f6872f4 = (v, path, ctx) => {
     const _s = ctx.success;
     ctx.success = true;
     v = validators.number(v, path, ctx);
@@ -355,7 +358,7 @@ const __val_b94cea534dad9b57 = (v, path, ctx) => {
         ctx.success = false;
     return v;
 };
-const __val_657399ef9b46c45e = ((keys, props) => (v, path, ctx) => {
+const __val_5c8f7720561049b1 = ((keys, props) => (v, path, ctx) => {
     const obj = validators.object(v, path, ctx, keys, "CustomUser");
     if (obj === false)
         return v;
@@ -364,9 +367,9 @@ const __val_657399ef9b46c45e = ((keys, props) => (v, path, ctx) => {
     validators.stripExtras(data, ctx, keys);
     return data;
 })(new Set(["val"]), [
-    ["val", false, __val_b94cea534dad9b57]
+    ["val", false, __val_419b6ff45f6872f4]
 ]);
-const __val_7aaa0990d03e8530 = ((keys, props) => (v, path, ctx) => {
+const __val_5fe7fa0dd5037f8f = ((keys, props) => (v, path, ctx) => {
     const obj = validators.object(v, path, ctx, keys, "{ success: boolean; data: CustomUser; }");
     if (obj === false)
         return v;
@@ -376,7 +379,7 @@ const __val_7aaa0990d03e8530 = ((keys, props) => (v, path, ctx) => {
     return data;
 })(new Set(["success", "data"]), [
     ["success", false, __val_ced862ef1505bc73],
-    ["data", false, __val_657399ef9b46c45e]
+    ["data", false, __val_5c8f7720561049b1]
 ]);
 const __val_35692917c6575b84 = ((keys, props) => (v, path, ctx) => {
     const obj = validators.object(v, path, ctx, keys, "{ message: string; }");
@@ -1068,7 +1071,7 @@ const __parse_f3e2de7e156a96e1_strip_string = (function () { const __c_0 = [{ ty
 const __parse_17a5c4c8a16af9e2_strip_string = (function () { const __c_0 = [{ type: "minimum", value: 18 }]; return (function (raw, options) { const path = ""; const transform = options && options.transform; const input = __tcRuntime.expectString(raw, path); return (function (raw, p, root) { let __v = raw; __v = __tcRuntime.coerceNumber(__v, p); if (transform) {
     __v = __tcRuntime.applyParseTransform(__v, p, transform, "number", [], root);
 } __v = __tcRuntime.applyParseConstraints(__v, p, __c_0, "string", root); return __v; })(input, path, input); }); })();
-const __parse_657399ef9b46c45e_strip_json = (function () { const __keys = new Set(["val"]); return (function (input, options) { const path = ""; const reviver = options && options.reviver; const transform = options && options.transform; const text = __tcRuntime.expectString(input, path); let obj; try {
+const __parse_5c8f7720561049b1_strip_json = (function () { const __keys = new Set(["val"]); return (function (input, options) { const path = ""; const reviver = options && options.reviver; const transform = options && options.transform; const text = __tcRuntime.expectString(input, path); let obj; try {
     obj = JSON.parse(text);
 }
 catch (e) {
@@ -1080,7 +1083,7 @@ catch (e) {
     } if (__v !== undefined && __v !== null) {
         {
             const _ctx = { success: true, errors: [], mode: "strict", from: "json", root: root };
-            __tcRuntime.validators.custom(__v, p, _ctx, isEvenNumber);
+            __tcRuntime.vCustom(__v, p, _ctx, isEvenNumber);
             if (!_ctx.success) {
                 throw new __tcRuntime.ParseError(p, (_ctx.errors[0] && _ctx.errors[0].error) || "Custom");
             }
@@ -1100,14 +1103,14 @@ catch (e) {
     }
     __tcRuntime.recordParseObjectStats(__st, __mt);
 } return res; })(obj, path); }); })();
-const __parse_657399ef9b46c45e_strip_query = (function () { const __keys = new Set(["val"]); return (function (input, options) { const path = ""; const reviver = options && options.reviver; const transform = options && options.transform; const text = __tcRuntime.expectString(input, path); let rawQuery = __tcRuntime.parseQueryString(text); if (reviver) {
+const __parse_5c8f7720561049b1_strip_query = (function () { const __keys = new Set(["val"]); return (function (input, options) { const path = ""; const reviver = options && options.reviver; const transform = options && options.transform; const text = __tcRuntime.expectString(input, path); let rawQuery = __tcRuntime.parseQueryString(text); if (reviver) {
     rawQuery = __tcRuntime.reviveTree(rawQuery, reviver);
 } return (function (o, p) { o = __tcRuntime.expectObject(o, p); const res = { "val": (function (raw, p, root) { let __v = raw; __v = __tcRuntime.coerceNumber(__v, p); if (transform) {
         __v = __tcRuntime.applyParseTransform(__v, p, transform, "number", [], root);
     } if (__v !== undefined && __v !== null) {
         {
             const _ctx = { success: true, errors: [], mode: "strict", from: "query", root: root };
-            __tcRuntime.validators.custom(__v, p, _ctx, isEvenNumber);
+            __tcRuntime.vCustom(__v, p, _ctx, isEvenNumber);
             if (!_ctx.success) {
                 throw new __tcRuntime.ParseError(p, (_ctx.errors[0] && _ctx.errors[0].error) || "Custom");
             }
@@ -1280,7 +1283,7 @@ const __ser_82a24480723392cb_strip_json = (function () { const __keys = new Set(
             }
         }
         __tcRuntime.recordSerializerObjectStats(__st, __mt);
-    } return "{" + parts.join(",") + "}"; })((Object.hasOwn(obj, "data") ? obj.data : undefined));
+    } return "{" + parts.join(",") + "}"; })(val);
     case "complex": return (function (obj) { if (!__tcRuntime.isPlainObject(obj)) {
         throw new __tcRuntime.SerializationError("data", "Type<Object>");
     } let parts = []; parts.push("\"type\":" + (function () { const __sv = typeof transform !== "undefined" && transform ? __tcRuntime.applySerializeTransform((Object.hasOwn(obj, "type") ? obj.type : undefined), ("data") + "." + "type", transform, "literal", [], input) : (Object.hasOwn(obj, "type") ? obj.type : undefined); return (__sv === "complex" ? "\"complex\"" : (function () { throw new __tcRuntime.SerializationError(("data") + "." + "type", "Literal<'complex'>"); })()); })()); parts.push("\"data\":" + (function (obj) { if (!__tcRuntime.isPlainObject(obj)) {
@@ -1313,7 +1316,7 @@ const __ser_82a24480723392cb_strip_json = (function () { const __keys = new Set(
             }
         }
         __tcRuntime.recordSerializerObjectStats(__st, __mt);
-    } return "{" + parts.join(",") + "}"; })((Object.hasOwn(obj, "data") ? obj.data : undefined));
+    } return "{" + parts.join(",") + "}"; })(val);
     default: throw new __tcRuntime.SerializationError("data", "Type<MyUnion>");
 } })((Object.hasOwn(obj, "data") ? obj.data : undefined))); if (__tcRuntime.hasSerializerUnionProbe()) {
     let __st = 0;
@@ -1623,7 +1626,7 @@ const __ser_90890888e6bfda64_strip_json = (function () { const __keys = new Set(
 } return "{" + parts.join(",") + "}"; })(input); if (replacer) {
     return __tcRuntime.applyJsonReplacer(out, replacer);
 } return out; }); })();
-const __ser_7aaa0990d03e8530_strip_json = (function () { const __keys = new Set(["success", "data"]); const __keys_1 = new Set(["val"]); return (function (input, options) { const transform = options && options.transform; const replacer = options && options.replacer; const out = (function (obj) { if (!__tcRuntime.isPlainObject(obj)) {
+const __ser_5fe7fa0dd5037f8f_strip_json = (function () { const __keys = new Set(["success", "data"]); const __keys_1 = new Set(["val"]); return (function (input, options) { const transform = options && options.transform; const replacer = options && options.replacer; const out = (function (obj) { if (!__tcRuntime.isPlainObject(obj)) {
     throw new __tcRuntime.SerializationError("", "Type<Object>");
 } let parts = []; parts.push("\"success\":" + (function () { const __sv = typeof transform !== "undefined" && transform ? __tcRuntime.applySerializeTransform((Object.hasOwn(obj, "success") ? obj.success : undefined), "success", transform, "boolean", [], input) : (Object.hasOwn(obj, "success") ? obj.success : undefined); return (typeof __sv === "boolean" ? (__sv ? "true" : "false") : (function () { throw new __tcRuntime.SerializationError("success", "Type<boolean>"); })()); })()); parts.push("\"data\":" + (function (obj) { if (!__tcRuntime.isPlainObject(obj)) {
     throw new __tcRuntime.SerializationError("data", "Type<Object>");
@@ -3673,17 +3676,17 @@ TypeSafetyController[Symbol.for("webergency.server.controller")] = {
             params: [{
                     source: "Body",
                     name: "",
-                    parser: __parse_657399ef9b46c45e_strip_json,
-                    parserQuery: __parse_657399ef9b46c45e_strip_query,
-                    validator: __val_657399ef9b46c45e,
+                    parser: __parse_5c8f7720561049b1_strip_json,
+                    parserQuery: __parse_5c8f7720561049b1_strip_query,
+                    validator: __val_5c8f7720561049b1,
                     mode: "strip"
                 }],
             guards: [],
             interceptors: [],
             middlewares: [],
             meta: {},
-            returnTypeValidator: __val_7aaa0990d03e8530,
-            returnTypeSerializer: __ser_7aaa0990d03e8530_strip_json
+            returnTypeValidator: __val_5fe7fa0dd5037f8f,
+            returnTypeSerializer: __ser_5fe7fa0dd5037f8f_strip_json
         },
         {
             controller: "TypeSafetyController",

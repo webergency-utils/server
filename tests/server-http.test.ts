@@ -306,7 +306,7 @@ describe( 'ServerRequest', () =>
         const out = req.stream();
         const chunks: Uint8Array[] = [];
 
-        for await ( const chunk of out as unknown as AsyncIterable<Uint8Array> )
+        for await( const chunk of out as unknown as AsyncIterable<Uint8Array> )
         {
             chunks.push( chunk );
         }

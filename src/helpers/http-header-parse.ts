@@ -5,7 +5,8 @@
  */
 
 // Numbered groups avoid allocating a `groups` object on every match.
-const HEADER_RE = /([\w-]+):\s*(.*?)(\r\n(?![\t ])|$)/sy;
+// RFC 9110 §5.6.2 token characters (tchar).
+const HEADER_RE = /([!#$%&'*+\-.^_`|~0-9A-Za-z]+):\s*(.*?)(\r\n(?![\t ])|$)/sy;
 const CONTINUATION_RE = /[\t ]*\r\n[\t ]+/g;
 
 function unescapeValue( str: string ): string
@@ -195,7 +196,7 @@ function splitParameter( token: string ): { key : string, val : string } | null
 
 export function parseHeaders( headerBlock: string ): Record<string, string>
 {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = Object.create( null );
     let caret = 0;
 
     HEADER_RE.lastIndex = 0;

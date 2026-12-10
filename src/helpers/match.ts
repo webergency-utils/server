@@ -669,6 +669,87 @@ function pathsToArray( paths: Path | Path[], init: Path[]): Path[]
 }
 
 /**
+ * Convert any capturing groups (`(...)` or named `(?<name>...)`) inside a custom
+ * parameter regex into non-capturing `(?:...)` so `regexp.exec` group indices stay
+ * aligned 1-to-1 with `keys`. Preserves escaped `\(`, character classes `[...]`,
+ * non-capturing `(?:...)`, and lookarounds `(?=...)` / `(?!...)` / `(?<=...)` / `(?<!...)`.
+ */
+function toNonCapturingPattern( pattern: string ): string
+{
+    let out = '';
+    let inCharClass = false;
+    const len = pattern.length;
+
+    for( let i = 0; i < len; i++ )
+    {
+        const ch = pattern[i];
+
+        if( ch === '\\' )
+        {
+            out += ch;
+
+            if( i + 1 < len )
+            {
+                out += pattern[++i];
+            }
+
+            continue;
+        }
+
+        if( inCharClass )
+        {
+            if( ch === ']' )
+            {
+                inCharClass = false;
+            }
+
+            out += ch;
+
+            continue;
+        }
+
+        if( ch === '[' )
+        {
+            inCharClass = true;
+            out += ch;
+
+            continue;
+        }
+
+        if( ch === '(' )
+        {
+            if( pattern[i + 1] === '?' )
+            {
+                if( pattern[i + 2] === '<' && pattern[i + 3] !== '=' && pattern[i + 3] !== '!' )
+                {
+                    const closeAngle = pattern.indexOf( '>', i + 3 );
+
+                    if( closeAngle !== -1 )
+                    {
+                        out += '(?:';
+                        i = closeAngle;
+
+                        continue;
+                    }
+                }
+
+                out += ch;
+            }
+            else
+            {
+                out += '(?:';
+            }
+
+            continue;
+        }
+
+        out += ch;
+    }
+
+    return out;
+}
+
+/**
  * Transform a flat sequence of tokens into a regular expression.
  */
 function toRegExpSource(
@@ -712,7 +793,9 @@ function toRegExpSource(
 
             if( token.type === 'param' ) 
             {
-                const capture = token.pattern ? `(${token.pattern})` : `(${negate( delimiter, isSafeSegmentParam ? '' : backtrack )}+)`;
+                const capture = token.pattern
+                    ? `(${toNonCapturingPattern( token.pattern )})`
+                    : `(${negate( delimiter, isSafeSegmentParam ? '' : backtrack )}+)`;
                 result += capture;
             }
             else 

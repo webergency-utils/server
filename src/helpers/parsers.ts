@@ -19,6 +19,13 @@ function createPlainObject(): Record<string | number, any>
     return {};
 }
 
+function isPlainObject( value: unknown ): value is Record<string | number, any>
+{
+    return typeof value === 'object'
+        && value !== null
+        && Object.getPrototypeOf( value ) === Object.prototype;
+}
+
 function maxNumericKey( obj: Record<string, unknown> ): number
 {
     let max = -1;
@@ -72,11 +79,7 @@ function assignLeafValue( obj: any, k: string | number, value: any ): void
         {
             obj[k].push( value );
         }
-        else if(
-            typeof obj[k] === 'object'
-            && obj[k] !== null
-            && Object.getPrototypeOf( obj[k]) === Object.prototype
-        )
+        else if( isPlainObject( obj[k]))
         {
             // Nested plain form object — append under a numeric key
             // (e.g. items[name]=first&items=second → { name, 0: second }).
@@ -128,7 +131,7 @@ function assignFormValue( query: any, key: string | number, value: any ): void
         {
             k = Array.isArray( obj ) ? obj.length - 1 : maxNumericKey( obj );
 
-            if( k === -1 || i === keys.length - 1 || Object.hasOwn( obj[k] || createPlainObject(), keys[i + 1]))
+            if( k === -1 || i === keys.length - 1 || !isPlainObject( obj[k]) || Object.hasOwn( obj[k], keys[i + 1]))
             {
                 k += 1;
             }
@@ -145,9 +148,26 @@ function assignFormValue( query: any, key: string | number, value: any ): void
 
             if( isUnsafeKey( nextKey )){ return }
 
-            if( !Object.hasOwn( obj, k ) || !obj[k])
+            const existing = Object.hasOwn( obj, k ) ? obj[k] : undefined;
+
+            if( existing === undefined || ( !Array.isArray( existing ) && !isPlainObject( existing )))
             {
-                obj[k] = ( nextKey === '' || isBoundedArrayIndexKey( nextKey )) ? [] : createPlainObject();
+                const container: any = ( nextKey === '' || isBoundedArrayIndexKey( nextKey )) ? [] : createPlainObject();
+
+                if( existing !== undefined )
+                {
+                    // Preserve existing scalars or class instances (e.g. UploadedFile) without mutating them.
+                    if( Array.isArray( container ))
+                    {
+                        container.push( existing );
+                    }
+                    else
+                    {
+                        container[0] = existing;
+                    }
+                }
+
+                obj[k] = container;
             }
 
             parent = obj;

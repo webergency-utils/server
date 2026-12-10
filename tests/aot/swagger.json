@@ -311,7 +311,9 @@
                           "properties": {
                             "type": {
                               "type": "string",
-                              "const": "simple"
+                              "enum": [
+                                "simple"
+                              ]
                             },
                             "val": {
                               "type": "string"
@@ -328,7 +330,9 @@
                           "properties": {
                             "type": {
                               "type": "string",
-                              "const": "complex"
+                              "enum": [
+                                "complex"
+                              ]
                             },
                             "data": {
                               "type": "object",
@@ -380,7 +384,9 @@
                     "properties": {
                       "type": {
                         "type": "string",
-                        "const": "simple"
+                        "enum": [
+                          "simple"
+                        ]
                       },
                       "val": {
                         "type": "string"
@@ -397,7 +403,9 @@
                     "properties": {
                       "type": {
                         "type": "string",
-                        "const": "complex"
+                        "enum": [
+                          "complex"
+                        ]
                       },
                       "data": {
                         "type": "object",
@@ -466,11 +474,15 @@
                         },
                         {
                           "type": "string",
-                          "const": "active"
+                          "enum": [
+                            "active"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "inactive"
+                          "enum": [
+                            "inactive"
+                          ]
                         }
                       ]
                     }
@@ -506,11 +518,15 @@
                 },
                 {
                   "type": "string",
-                  "const": "active"
+                  "enum": [
+                    "active"
+                  ]
                 },
                 {
                   "type": "string",
-                  "const": "inactive"
+                  "enum": [
+                    "inactive"
+                  ]
                 }
               ]
             }
@@ -782,11 +798,15 @@
                       "anyOf": [
                         {
                           "type": "string",
-                          "const": "active"
+                          "enum": [
+                            "active"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "inactive"
+                          "enum": [
+                            "inactive"
+                          ]
                         }
                       ]
                     }
@@ -810,11 +830,15 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "const": "active"
+                  "enum": [
+                    "active"
+                  ]
                 },
                 {
                   "type": "string",
-                  "const": "inactive"
+                  "enum": [
+                    "inactive"
+                  ]
                 }
               ]
             }
@@ -1066,35 +1090,51 @@
                       "anyOf": [
                         {
                           "type": "string",
-                          "const": "string"
+                          "enum": [
+                            "string"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "number"
+                          "enum": [
+                            "number"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "bigint"
+                          "enum": [
+                            "bigint"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "boolean"
+                          "enum": [
+                            "boolean"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "symbol"
+                          "enum": [
+                            "symbol"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "undefined"
+                          "enum": [
+                            "undefined"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "object"
+                          "enum": [
+                            "object"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "function"
+                          "enum": [
+                            "function"
+                          ]
                         }
                       ]
                     }
@@ -1305,15 +1345,8 @@
         "summary": "TypeSafetyController.headExplicit",
         "operationId": "TypeSafetyController_headExplicit",
         "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "x-typescript-type": "undefined"
-                }
-              }
-            }
+          "204": {
+            "description": "No Content"
           }
         }
       }
@@ -1593,11 +1626,13 @@
                   "properties": {
                     "min": {
                       "type": "number",
-                      "exclusiveMinimum": 10
+                      "exclusiveMinimum": true,
+                      "minimum": 10
                     },
                     "max": {
                       "type": "number",
-                      "exclusiveMaximum": 20
+                      "exclusiveMaximum": true,
+                      "maximum": 20
                     },
                     "mult": {
                       "type": "number",
@@ -1622,7 +1657,8 @@
             "required": true,
             "schema": {
               "type": "number",
-              "exclusiveMinimum": 10
+              "exclusiveMinimum": true,
+              "minimum": 10
             }
           },
           {
@@ -1631,7 +1667,8 @@
             "required": true,
             "schema": {
               "type": "number",
-              "exclusiveMaximum": 20
+              "exclusiveMaximum": true,
+              "maximum": 20
             }
           },
           {
@@ -1974,7 +2011,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "DiGuard": []
+          }
+        ]
       }
     },
     "/di/guarded-with-params": {
@@ -2004,7 +2046,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "DiGuard": [
+              "admin"
+            ]
+          }
+        ]
       }
     },
     "/realtime/sse": {
@@ -2085,112 +2134,6 @@
                   "type": "string",
                   "description": "Server-Sent Events Stream"
                 }
-              }
-            }
-          }
-        }
-      }
-    },
-    "math.sum": {
-      "rpc": {
-        "tags": [
-          "MathMicroserviceController"
-        ],
-        "summary": "MathMicroserviceController.sum",
-        "operationId": "MathMicroserviceController_sum",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "number"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "a": {
-                    "type": "number"
-                  },
-                  "b": {
-                    "type": "number"
-                  }
-                },
-                "additionalProperties": false,
-                "required": [
-                  "a",
-                  "b"
-                ]
-              }
-            }
-          }
-        }
-      }
-    },
-    "math.greet": {
-      "rpc": {
-        "tags": [
-          "MathMicroserviceController"
-        ],
-        "summary": "MathMicroserviceController.greet",
-        "operationId": "MathMicroserviceController_greet",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "string"
-              }
-            }
-          }
-        }
-      }
-    },
-    "logs.notify": {
-      "rpc": {
-        "tags": [
-          "MathMicroserviceController"
-        ],
-        "summary": "MathMicroserviceController.notify",
-        "operationId": "MathMicroserviceController_notify",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "x-typescript-type": "undefined"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "string"
               }
             }
           }
@@ -2341,108 +2284,6 @@
             }
           }
         ]
-      }
-    },
-    "/return-typerpc.exact": {
-      "rpc": {
-        "tags": [
-          "ReturnTypeController"
-        ],
-        "summary": "ReturnTypeController.rpcExact",
-        "operationId": "ReturnTypeController_rpcExact",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "name": {
-                      "type": "string"
-                    },
-                    "age": {
-                      "type": "number"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "name",
-                    "age"
-                  ]
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/return-typerpc.strip": {
-      "rpc": {
-        "tags": [
-          "ReturnTypeController"
-        ],
-        "summary": "ReturnTypeController.rpcStrip",
-        "operationId": "ReturnTypeController_rpcStrip",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "name": {
-                      "type": "string"
-                    },
-                    "age": {
-                      "type": "number"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "name",
-                    "age"
-                  ]
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/return-typerpc.invalid": {
-      "rpc": {
-        "tags": [
-          "ReturnTypeController"
-        ],
-        "summary": "ReturnTypeController.rpcInvalid",
-        "operationId": "ReturnTypeController_rpcInvalid",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "name": {
-                      "type": "string"
-                    },
-                    "age": {
-                      "type": "number"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "name",
-                    "age"
-                  ]
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/response-mode-strict/fail": {
@@ -2599,7 +2440,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "AnotherGuard": []
+          }
+        ]
       }
     },
     "/unprotected-class-all/test": {
@@ -2641,7 +2487,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "AnotherGuard": []
+          }
+        ]
       }
     },
     "/unprotected-method/all": {
@@ -2765,24 +2616,12 @@
                   "type": "object",
                   "properties": {
                     "one": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     },
                     "two": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     }
                   },
                   "additionalProperties": false,
@@ -2794,7 +2633,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "MiddlewareCheckingGuard": []
+          }
+        ]
       }
     },
     "/middleware-test/override": {
@@ -2813,24 +2657,12 @@
                   "type": "object",
                   "properties": {
                     "one": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     },
                     "two": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     }
                   },
                   "additionalProperties": false,
@@ -2861,24 +2693,12 @@
                   "type": "object",
                   "properties": {
                     "one": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     },
                     "two": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     }
                   },
                   "additionalProperties": false,
@@ -2909,24 +2729,12 @@
                   "type": "object",
                   "properties": {
                     "one": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     },
                     "two": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string"
-                        }
-                      ]
+                      "type": "string",
+                      "nullable": true
                     }
                   },
                   "additionalProperties": false,
@@ -2959,7 +2767,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "FailingGuard": []
+          }
+        ]
       }
     },
     "/class-public/test": {
@@ -3004,70 +2817,6 @@
         }
       }
     },
-    "/seo/blog/{slug}": {
-      "get": {
-        "tags": [
-          "SeoEmitController"
-        ],
-        "summary": "SeoEmitController.blog",
-        "operationId": "SeoEmitController_blog",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "x-typescript-type": "undefined"
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "method": {
-                          "type": "string"
-                        },
-                        "path": {
-                          "type": "string"
-                        },
-                        "query": {
-                          "type": "object",
-                          "properties": {},
-                          "additionalProperties": {
-                            "type": "string"
-                          }
-                        },
-                        "body": {
-                          "type": "object",
-                          "properties": {},
-                          "additionalProperties": {}
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "method",
-                        "path"
-                      ],
-                      "description": "Internal rewrite descriptor returned from `@Seo` handlers or passed to `ServerResponse.forward`.\nRe-dispatched by HTTP method + path (public ∪ internal routers; SEO skipped)."
-                    }
-                  ]
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "slug",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      }
-    },
     "/seo/posts/{id}": {
       "get": {
         "tags": [
@@ -3108,53 +2857,6 @@
         ]
       }
     },
-    "/seo/pretty": {
-      "get": {
-        "tags": [
-          "SeoToInternalController"
-        ],
-        "summary": "SeoToInternalController.go",
-        "operationId": "SeoToInternalController_go",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "method": {
-                      "type": "string"
-                    },
-                    "path": {
-                      "type": "string"
-                    },
-                    "query": {
-                      "type": "object",
-                      "properties": {},
-                      "additionalProperties": {
-                        "type": "string"
-                      }
-                    },
-                    "body": {
-                      "type": "object",
-                      "properties": {},
-                      "additionalProperties": {}
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "method",
-                    "path"
-                  ],
-                  "description": "Internal rewrite descriptor returned from `@Seo` handlers or passed to `ServerResponse.forward`.\nRe-dispatched by HTTP method + path (public ∪ internal routers; SEO skipped)."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/scalar-wire/param/{id}": {
       "get": {
         "tags": [
@@ -3177,35 +2879,51 @@
                       "anyOf": [
                         {
                           "type": "string",
-                          "const": "string"
+                          "enum": [
+                            "string"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "number"
+                          "enum": [
+                            "number"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "bigint"
+                          "enum": [
+                            "bigint"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "boolean"
+                          "enum": [
+                            "boolean"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "symbol"
+                          "enum": [
+                            "symbol"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "undefined"
+                          "enum": [
+                            "undefined"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "object"
+                          "enum": [
+                            "object"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "function"
+                          "enum": [
+                            "function"
+                          ]
                         }
                       ]
                     }
@@ -3254,35 +2972,51 @@
                       "anyOf": [
                         {
                           "type": "string",
-                          "const": "string"
+                          "enum": [
+                            "string"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "number"
+                          "enum": [
+                            "number"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "bigint"
+                          "enum": [
+                            "bigint"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "boolean"
+                          "enum": [
+                            "boolean"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "symbol"
+                          "enum": [
+                            "symbol"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "undefined"
+                          "enum": [
+                            "undefined"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "object"
+                          "enum": [
+                            "object"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "function"
+                          "enum": [
+                            "function"
+                          ]
                         }
                       ]
                     }
@@ -3331,35 +3065,51 @@
                       "anyOf": [
                         {
                           "type": "string",
-                          "const": "string"
+                          "enum": [
+                            "string"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "number"
+                          "enum": [
+                            "number"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "bigint"
+                          "enum": [
+                            "bigint"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "boolean"
+                          "enum": [
+                            "boolean"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "symbol"
+                          "enum": [
+                            "symbol"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "undefined"
+                          "enum": [
+                            "undefined"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "object"
+                          "enum": [
+                            "object"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "function"
+                          "enum": [
+                            "function"
+                          ]
                         }
                       ]
                     }
@@ -3408,35 +3158,51 @@
                       "anyOf": [
                         {
                           "type": "string",
-                          "const": "string"
+                          "enum": [
+                            "string"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "number"
+                          "enum": [
+                            "number"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "bigint"
+                          "enum": [
+                            "bigint"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "boolean"
+                          "enum": [
+                            "boolean"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "symbol"
+                          "enum": [
+                            "symbol"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "undefined"
+                          "enum": [
+                            "undefined"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "object"
+                          "enum": [
+                            "object"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "function"
+                          "enum": [
+                            "function"
+                          ]
                         }
                       ]
                     }
@@ -3565,35 +3331,51 @@
                       "anyOf": [
                         {
                           "type": "string",
-                          "const": "string"
+                          "enum": [
+                            "string"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "number"
+                          "enum": [
+                            "number"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "bigint"
+                          "enum": [
+                            "bigint"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "boolean"
+                          "enum": [
+                            "boolean"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "symbol"
+                          "enum": [
+                            "symbol"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "undefined"
+                          "enum": [
+                            "undefined"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "object"
+                          "enum": [
+                            "object"
+                          ]
                         },
                         {
                           "type": "string",
-                          "const": "function"
+                          "enum": [
+                            "function"
+                          ]
                         }
                       ]
                     }

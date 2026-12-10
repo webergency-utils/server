@@ -103,15 +103,12 @@ describe( 'Swagger/OpenAPI Spec Generator', () =>
         expect( sseRoute.responses['200'].content['application/json'].schema.description ).toContain( 'Stream' );
     });
 
-    it( 'should map microservice RPC and pattern routes as rpc operations', () => 
+    it( 'should omit microservice RPC and @Seo routes from OpenAPI paths by default', () => 
     {
         const spec = JSON.parse( fs.readFileSync( swaggerJsonPath, 'utf8' ));
 
-        const sumRoute = spec.paths['math.sum']?.rpc;
-        expect( sumRoute ).toBeDefined();
-        expect( sumRoute.summary ).toBe( 'MathMicroserviceController.sum' );
-        expect( sumRoute.requestBody.content['application/json'].schema.properties.a.type ).toBe( 'number' );
-        expect( sumRoute.responses['200'].content['application/json'].schema.type ).toBe( 'number' );
+        expect( spec.paths['math.sum']).toBeUndefined();
+        expect( spec.paths['logs.notify']).toBeUndefined();
     });
 
     it( 'should correctly map tag parity constraints for string format and array/number constraints', () => 
@@ -122,9 +119,11 @@ describe( 'Swagger/OpenAPI Spec Generator', () =>
         const numberRoute = spec.paths['/tag-parity/number']?.get;
         expect( numberRoute ).toBeDefined();
         const minParam = numberRoute.parameters.find(( p: any ) => p.name === 'min' );
-        expect( minParam.schema.exclusiveMinimum ).toBe( 10 );
+        expect( minParam.schema.minimum ).toBe( 10 );
+        expect( minParam.schema.exclusiveMinimum ).toBe( true );
         const maxParam = numberRoute.parameters.find(( p: any ) => p.name === 'max' );
-        expect( maxParam.schema.exclusiveMaximum ).toBe( 20 );
+        expect( maxParam.schema.maximum ).toBe( 20 );
+        expect( maxParam.schema.exclusiveMaximum ).toBe( true );
         const multParam = numberRoute.parameters.find(( p: any ) => p.name === 'mult' );
         expect( multParam.schema.multipleOf ).toBe( 5 );
 
@@ -154,10 +153,11 @@ describe( 'Swagger/OpenAPI Spec Generator', () =>
     {
         const spec = JSON.parse( fs.readFileSync( swaggerJsonPath, 'utf8' ));
 
-        // Check HEAD route
+        // Check HEAD route (void return -> 204 No Content)
         const headRoute = spec.paths['/type-safety/head-explicit']?.head;
         expect( headRoute ).toBeDefined();
         expect( headRoute.summary ).toBe( 'TypeSafetyController.headExplicit' );
+        expect( headRoute.responses['204']).toEqual({ description : 'No Content' });
 
         // Check ALL route mapped to get, post, put, delete, patch
         const allPath = spec.paths['/type-safety/all-verbs'];

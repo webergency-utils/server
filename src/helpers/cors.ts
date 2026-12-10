@@ -1,29 +1,60 @@
 import { CorsOptions } from '../decorators.js';
 import { mergeOptionObjects } from './security.js';
 
-const wildcardRegexCache = new Map<string, RegExp>();
-
+/**
+ * Linear-time two-pointer wildcard matcher (`*` matches 0+ chars, case-insensitive).
+ * Avoids multi-`*` regex backtracking ReDoS and treats regex metacharacters like `?` literally.
+ */
 export function matchWildcard( value: string, pattern: string ): boolean 
 {
-    if( pattern === '*' ) { return true }
+    if( pattern === '*' ){ return true }
 
-    if( !pattern.includes( '*' ))
+    const v = value.toLowerCase();
+    const p = pattern.toLowerCase();
+
+    if( !p.includes( '*' ))
     {
-        return value.toLowerCase() === pattern.toLowerCase();
+        return v === p;
     }
 
-    let regex = wildcardRegexCache.get( pattern );
+    let vi = 0;
+    let pi = 0;
+    let starIdx = -1;
+    let matchIdx = 0;
+    const vLen = v.length;
+    const pLen = p.length;
 
-    if( !regex )
+    while( vi < vLen )
     {
-        const regexPattern = pattern
-            .replace( /[.+^${}()|[\]\\]/g, '\\$&' ) // Escape regex special chars
-            .replace( /\*/g, '.*' );               // Convert * to .*
-        regex = new RegExp( `^${regexPattern}$`, 'i' );
-        wildcardRegexCache.set( pattern, regex );
+        if( pi < pLen && p.charCodeAt( pi ) === 0x2a /* * */ )
+        {
+            starIdx = pi;
+            matchIdx = vi;
+            pi++;
+        }
+        else if( pi < pLen && p.charCodeAt( pi ) === v.charCodeAt( vi ))
+        {
+            vi++;
+            pi++;
+        }
+        else if( starIdx !== -1 )
+        {
+            pi = starIdx + 1;
+            matchIdx++;
+            vi = matchIdx;
+        }
+        else
+        {
+            return false;
+        }
     }
 
-    return regex.test( value );
+    while( pi < pLen && p.charCodeAt( pi ) === 0x2a /* * */ )
+    {
+        pi++;
+    }
+
+    return pi === pLen;
 }
 
 export function isAllowed( value: string, rule: any ): boolean 
@@ -165,6 +196,11 @@ function getCompiledCors( config: CorsOptions ): CompiledCors
             : config.allowedHeaders.split( ',' ).map( h => h.trim()).filter( Boolean );
         allowedHeadersStr = config.allowedHeaders === '*' ? undefined : config.allowedHeaders;
     }
+    else if( typeof config.allowedHeaders === 'boolean' || typeof config.allowedHeaders === 'function' )
+    {
+        allowedHeadersRule = config.allowedHeaders;
+        allowedHeadersStr = undefined;
+    }
 
     const exposedHeadersStr = config.exposedHeaders
         ? ( Array.isArray( config.exposedHeaders ) ? config.exposedHeaders.join( ', ' ) : config.exposedHeaders )
@@ -240,7 +276,7 @@ export function handleCors( request: Request, config: CorsOptions | undefined ):
         {
             allowedOrigin = '*';
         }
-        else if( typeof originRule === 'string' ) 
+        else if( typeof originRule === 'string' && !originRule.includes( '*' )) 
         {
             allowedOrigin = originRule;
         }
@@ -297,7 +333,7 @@ export function handleCors( request: Request, config: CorsOptions | undefined ):
 
         if( reqHeadersStr ) 
         {
-            const reqHeaders = reqHeadersStr.split( ',' ).map( h => h.trim());
+            const reqHeaders = reqHeadersStr.split( ',' ).map( h => h.trim()).filter( Boolean );
             const allowedHeaders = reqHeaders.filter( h => isAllowed( h, compiled.allowedHeadersRule ));
 
             if( allowedHeaders.length > 0 ) 
@@ -314,6 +350,11 @@ export function handleCors( request: Request, config: CorsOptions | undefined ):
         {
             headers['Access-Control-Max-Age'] = compiled.maxAgeStr;
         }
+
+        // Preflight responses depend on requested method and headers in addition to Origin.
+        headers['Vary'] = headers['Vary']
+            ? `${headers['Vary']}, Access-Control-Request-Method, Access-Control-Request-Headers`
+            : 'Access-Control-Request-Method, Access-Control-Request-Headers';
 
         return new Response( null, {
             status  : 204,

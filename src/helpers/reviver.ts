@@ -1,4 +1,4 @@
-import { parseQueryString, reviveTree } from '@webergency-utils/typechecker/runtime';
+import { parseQueryString, reviveTree } from '@webergency-utils/typechecker/runtime/parse';
 
 /**
  * JSON.parse-style reviver: `( key, value ) => any`.

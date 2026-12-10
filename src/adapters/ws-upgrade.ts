@@ -1,4 +1,4 @@
-import { parseQueryString } from '@webergency-utils/typechecker/runtime';
+import { parseQueryString } from '@webergency-utils/typechecker/runtime/parse';
 import { queryStringFromUrl } from '../helpers/query-string.js';
 import { DEFAULT_MAX_WS_PAYLOAD } from '../helpers/ws-frame.js';
 

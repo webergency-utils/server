@@ -35,7 +35,7 @@ export class NdjsonLineFramer
 
             if( firstNl === -1 )
             {
-                if(( this.buffer.length + chunk.length ) > this.maxLineBytes
+                if(( this.buffer.length + chunk.length ) * 3 > this.maxLineBytes
                     && ( Buffer.byteLength( this.buffer, 'utf8' ) + Buffer.byteLength( chunk, 'utf8' )) > this.maxLineBytes )
                 {
                     this.reset();
@@ -43,8 +43,8 @@ export class NdjsonLineFramer
                     return { lines : [], oversized : true };
                 }
             }
-            else if( firstNl > this.maxLineBytes
-                && Buffer.byteLength( chunk.substring( 0, firstNl ), 'utf8' ) > this.maxLineBytes )
+            else if(( this.buffer.length + firstNl ) * 3 > this.maxLineBytes
+                && ( Buffer.byteLength( this.buffer, 'utf8' ) + Buffer.byteLength( chunk.slice( 0, firstNl ), 'utf8' )) > this.maxLineBytes )
             {
                 this.reset();
 
@@ -59,7 +59,7 @@ export class NdjsonLineFramer
 
             if( firstNl === -1 )
             {
-                if(( this.buffer.length + chunk.length ) > this.maxLineBytes
+                if(( this.buffer.length * 3 + chunk.length ) > this.maxLineBytes
                     && ( Buffer.byteLength( this.buffer, 'utf8' ) + chunk.length ) > this.maxLineBytes )
                 {
                     this.reset();
@@ -67,7 +67,14 @@ export class NdjsonLineFramer
                     return { lines : [], oversized : true };
                 }
             }
-            else if( firstNl > this.maxLineBytes )
+            else if(
+                firstNl > this.maxLineBytes
+                || (
+                    this.buffer.length > 0
+                    && ( this.buffer.length * 3 + firstNl ) > this.maxLineBytes
+                    && ( Buffer.byteLength( this.buffer, 'utf8' ) + firstNl ) > this.maxLineBytes
+                )
+            )
             {
                 this.reset();
 
@@ -78,11 +85,13 @@ export class NdjsonLineFramer
         }
 
         const lines: string[] = [];
+        const buf = this.buffer;
+        let cursor = 0;
         let index: number;
 
-        while(( index = this.buffer.indexOf( '\n' )) !== -1 )
+        while(( index = buf.indexOf( '\n', cursor )) !== -1 )
         {
-            const rawLine = this.buffer.substring( 0, index );
+            const rawLine = buf.slice( cursor, index );
 
             if( rawLine.length * 3 > this.maxLineBytes && Buffer.byteLength( rawLine, 'utf8' ) > this.maxLineBytes )
             {
@@ -91,13 +100,18 @@ export class NdjsonLineFramer
                 return { lines : [], oversized : true };
             }
 
-            this.buffer = this.buffer.substring( index + 1 );
+            cursor = index + 1;
             const line = rawLine.trim();
 
             if( line )
             {
                 lines.push( line );
             }
+        }
+
+        if( cursor > 0 )
+        {
+            this.buffer = cursor < buf.length ? buf.slice( cursor ) : '';
         }
 
         if( this.buffer.length * 3 > this.maxLineBytes && Buffer.byteLength( this.buffer, 'utf8' ) > this.maxLineBytes )

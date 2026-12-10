@@ -8,9 +8,11 @@
  * transpileModule so Node can execute the result as ESM.
  */
 import ts from 'typescript';
-import * as fs from 'fs';
-import * as path from 'path';
-import { pathToFileURL } from 'url';
+import fs from 'node:fs';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as nodeModule from 'node:module';
+import { isMainThread } from 'node:worker_threads';
 import { createBeforeTransformers, readTsPatchPlugins, TsPatchPlugin } from './emit-transformers.js';
 
 interface CachedProgram
@@ -19,16 +21,30 @@ interface CachedProgram
     plugins      : TsPatchPlugin[]
     configDir    : string
     sourceMtimes : Map<string, number>
+    loadedFiles  : Set<string>
     configMtime  : number
 }
 
 const programCache = new Map<string, CachedProgram>();
+const HOOKS_REGISTERED = Symbol.for( 'webergency.server.register.hooks' );
+
+function isFile( file: string ): boolean
+{
+    try
+    {
+        return fs.statSync( file, { throwIfNoEntry : false })?.isFile() === true;
+    }
+    catch
+    {
+        return false;
+    }
+}
 
 function mtimeOf( file: string ): number
 {
     try
     {
-        return fs.statSync( file ).mtimeMs;
+        return fs.statSync( file, { throwIfNoEntry : false })?.mtimeMs ?? 0;
     }
     catch
     {
@@ -40,6 +56,10 @@ function mtimeOf( file: string ): number
  * A `ts.Program` snapshots file contents at creation, so a long-lived process would keep
  * type-checking against the source as it was on first load. Rebuild whenever a requested
  * file or its tsconfig has a different mtime than when the cached program was built.
+ *
+ * First-time loads of distinct files during startup only stat `configPath` and `fileName`
+ * (O(1) per file, O(N) total startup). Full tracked-file invalidation runs when a file is
+ * re-requested (hot-reload or repeated `getProgramFor` calls).
  */
 function isStale( cached: CachedProgram, fileName: string, configPath?: string ): boolean
 {
@@ -48,28 +68,41 @@ function isStale( cached: CachedProgram, fileName: string, configPath?: string )
         return true;
     }
 
-    for( const [ trackedFile, recorded ] of cached.sourceMtimes )
-    {
-        if( mtimeOf( trackedFile ) !== recorded )
-        {
-            return true;
-        }
-    }
-
     const currentMtime = mtimeOf( fileName );
     const recordedMtime = cached.sourceMtimes.get( fileName );
 
     if( recordedMtime !== undefined )
     {
-        return currentMtime !== recordedMtime;
+        if( currentMtime !== recordedMtime )
+        {
+            return true;
+        }
     }
-
-    if( !cached.program.getSourceFile( fileName ))
+    else if( !cached.program.getSourceFile( fileName ))
     {
         return true;
     }
+    else
+    {
+        cached.sourceMtimes.set( fileName, currentMtime );
+    }
 
-    cached.sourceMtimes.set( fileName, currentMtime );
+    if( !cached.loadedFiles.has( fileName ))
+    {
+        cached.loadedFiles.add( fileName );
+
+        return false;
+    }
+
+    for( const [ trackedFile, recorded ] of cached.sourceMtimes )
+    {
+        if( trackedFile === fileName ){ continue }
+
+        if( mtimeOf( trackedFile ) !== recorded )
+        {
+            return true;
+        }
+    }
 
     return false;
 }
@@ -136,6 +169,7 @@ function compileContextFor( fileName: string ): CachedProgram
         plugins,
         configDir,
         sourceMtimes,
+        loadedFiles : new Set([ fileName ]),
         configMtime : configPath ? mtimeOf( configPath ) : 0
     };
     programCache.set( cacheKey, entry );
@@ -199,7 +233,57 @@ function fileURLToPathCompat( url: string ): string
         : u.pathname );
 }
 
-export async function load( url: string, context: any, nextLoad: any )
+function resolveCandidateUrl( specifier: string, parentURL?: string ): string | null
+{
+    // Allow extensionless, .js -> .ts ESM specifiers, and .ts imports relative to parent
+    if( !specifier.startsWith( '.' ) && !specifier.startsWith( '/' ))
+    {
+        return null;
+    }
+
+    const suffixIdx = specifier.search( /[?#]/ );
+    const cleanSpecifier = suffixIdx === -1 ? specifier : specifier.slice( 0, suffixIdx );
+    const suffix = suffixIdx === -1 ? '' : specifier.slice( suffixIdx );
+    const parent = parentURL ? fileURLToPathCompat( parentURL ) : process.cwd();
+    const base = path.resolve( path.dirname( parent ), cleanSpecifier );
+    const candidates: string[] = [ base ];
+
+    if( cleanSpecifier.endsWith( '.js' ))
+    {
+        const stem = base.slice( 0, -3 );
+        candidates.push( stem + '.ts', stem + '.tsx' );
+    }
+    else if( cleanSpecifier.endsWith( '.mjs' ))
+    {
+        candidates.push( base.slice( 0, -4 ) + '.mts' );
+    }
+    else if( cleanSpecifier.endsWith( '.cjs' ))
+    {
+        candidates.push( base.slice( 0, -4 ) + '.cts' );
+    }
+    else
+    {
+        candidates.push(
+            base + '.ts',
+            base + '.tsx',
+            base + '.mts',
+            base + '.cts',
+            path.join( base, 'index.ts' )
+        );
+    }
+
+    for( const candidate of candidates )
+    {
+        if( isFile( candidate ))
+        {
+            return pathToFileURL( candidate ).href + suffix;
+        }
+    }
+
+    return null;
+}
+
+function loadSync( url: string, context: any, nextLoad: any )
 {
     const cleanUrl = url.split( /[?#]/ )[0];
 
@@ -207,7 +291,7 @@ export async function load( url: string, context: any, nextLoad: any )
     {
         const filePath = fileURLToPathCompat( url );
 
-        if( !fs.existsSync( filePath ))
+        if( !isFile( filePath ))
         {
             return nextLoad( url, context );
         }
@@ -225,55 +309,74 @@ export async function load( url: string, context: any, nextLoad: any )
     return nextLoad( url, context );
 }
 
-export async function resolve( specifier: string, context: any, nextResolve: any )
+function resolveSync( specifier: string, context: any, nextResolve: any )
 {
-    // Allow extensionless, .js -> .ts ESM specifiers, and .ts imports relative to parent
-    if( specifier.startsWith( '.' ) || specifier.startsWith( '/' ))
+    const url = resolveCandidateUrl( specifier, context?.parentURL );
+
+    if( url !== null )
     {
-        const suffixIdx = specifier.search( /[?#]/ );
-        const cleanSpecifier = suffixIdx === -1 ? specifier : specifier.slice( 0, suffixIdx );
-        const suffix = suffixIdx === -1 ? '' : specifier.slice( suffixIdx );
-        const parent = context.parentURL ? fileURLToPathCompat( context.parentURL ) : process.cwd();
-        const base = path.resolve( path.dirname( parent ), cleanSpecifier );
-        const candidates: string[] = [ base ];
-
-        if( cleanSpecifier.endsWith( '.js' ))
-        {
-            const stem = base.slice( 0, -3 );
-            candidates.push( stem + '.ts', stem + '.tsx' );
-        }
-        else if( cleanSpecifier.endsWith( '.mjs' ))
-        {
-            candidates.push( base.slice( 0, -4 ) + '.mts' );
-        }
-        else if( cleanSpecifier.endsWith( '.cjs' ))
-        {
-            candidates.push( base.slice( 0, -4 ) + '.cts' );
-        }
-        else
-        {
-            candidates.push(
-                base + '.ts',
-                base + '.tsx',
-                base + '.mts',
-                base + '.cts',
-                path.join( base, 'index.ts' )
-            );
-        }
-
-        for( const candidate of candidates )
-        {
-            if( fs.existsSync( candidate ) && fs.statSync( candidate ).isFile())
-            {
-                return {
-                    shortCircuit : true,
-                    url          : pathToFileURL( candidate ).href + suffix
-                };
-            }
-        }
+        return {
+            shortCircuit : true,
+            url
+        };
     }
 
     return nextResolve( specifier, context );
+}
+
+export async function load( url: string, context: any, nextLoad: any )
+{
+    return loadSync( url, context, nextLoad );
+}
+
+export async function resolve( specifier: string, context: any, nextResolve: any )
+{
+    return resolveSync( specifier, context, nextResolve );
+}
+
+/**
+ * Install the AOT loader hooks in the current Node.js runtime.
+ * Prefers synchronous `module.registerHooks` when available (Node 22.15+/23.5+/24+),
+ * falling back to `module.register(import.meta.url)` on older Node 22 releases.
+ * Guarded against double-registration and loader-thread recursion.
+ */
+export function installRegisterHooks(): boolean
+{
+    if(( globalThis as any )[HOOKS_REGISTERED])
+    {
+        return false;
+    }
+
+    const modApi = nodeModule as {
+        registerHooks? : ( hooks: { resolve : typeof resolveSync, load : typeof loadSync }) => unknown
+        register?      : ( specifier: string, parentURL?: string | URL ) => void
+    };
+
+    if( typeof modApi.registerHooks === 'function' )
+    {
+        ( globalThis as any )[HOOKS_REGISTERED] = true;
+        modApi.registerHooks({
+            resolve : resolveSync,
+            load    : loadSync
+        });
+
+        return true;
+    }
+
+    if( typeof modApi.register === 'function' && isMainThread )
+    {
+        ( globalThis as any )[HOOKS_REGISTERED] = true;
+        modApi.register( import.meta.url );
+
+        return true;
+    }
+
+    return false;
+}
+
+if( isMainThread && !process.env.VITEST )
+{
+    installRegisterHooks();
 }
 
 ( globalThis as any ).__WEBERGENCY_SERVER_REGISTER__ = true;

@@ -1,10 +1,33 @@
 import ts from 'typescript';
-import * as path from 'path';
-import * as fs from 'fs';
+import * as path from 'node:path';
+import * as fs from 'node:fs';
 import { buildJsonSchema } from '@webergency-utils/typechecker/transformer';
 import { ProjectRegistry } from './registry.js';
 import { unwrapReturnType } from './endpoint-analyzer.js';
 import { getBaseClass } from './di-resolution.js';
+
+export interface SwaggerServerObject
+{
+    url          : string
+    description? : string
+}
+
+export interface SwaggerInfoOptions
+{
+    title?       : string
+    version?     : string
+    description? : string
+}
+
+export interface SwaggerOptions
+{
+    openapiVersion?  : '3.0' | '3.1'
+    info?            : SwaggerInfoOptions
+    servers?         : SwaggerServerObject[]
+    securitySchemes? : Record<string, Record<string, any>>
+    guardSchemes?    : Record<string, string | string[]>
+    includeRpc?      : boolean
+}
 
 function isOpenApiIdentChar( code: number ): boolean
 {
@@ -139,23 +162,56 @@ function findControllerMethod(
     return undefined;
 }
 
+function extractGuardScopes( resolvers: unknown ): string[]
+{
+    if( !Array.isArray( resolvers )) { return [] }
+
+    const scopes: string[] = [];
+
+    for( const item of resolvers )
+    {
+        if( typeof item === 'string' )
+        {
+            scopes.push( item );
+        }
+        else if( Array.isArray( item ))
+        {
+            for( const nested of item )
+            {
+                if( typeof nested === 'string' )
+                {
+                    scopes.push( nested );
+                }
+            }
+        }
+    }
+
+    return scopes;
+}
+
 export class SwaggerSpecGenerator 
 {
-    public static generate( registry: ProjectRegistry, program: ts.Program, outputDir: string ) 
+    public static generate( registry: ProjectRegistry, program: ts.Program, outputDir: string, options?: SwaggerOptions ) 
     {
         const checker = program.getTypeChecker();
+        const is31 = options?.openapiVersion === '3.1';
+        const schemaOptions = { target : ( is31 ? 'openapi-3.1' : 'openapi-3.0' ) as 'openapi-3.0' | 'openapi-3.1' };
     
         const spec: any =
         {
-            openapi : '3.0.0',
+            openapi : is31 ? '3.1.0' : '3.0.0',
             info    : {
-                title       : 'Webergency Application API',
-                version     : '1.0.0',
-                description : 'Automatically generated AOT REST & RPC endpoint documentation.'
+                title       : options?.info?.title ?? 'Webergency Application API',
+                version     : options?.info?.version ?? '1.0.0',
+                description : options?.info?.description ?? 'Automatically generated AOT REST & RPC endpoint documentation.'
             },
+            ...( options?.servers && options.servers.length > 0 ? { servers : options.servers } : {}),
             paths      : {},
             components : {
-                schemas : {}
+                schemas : {},
+                ...( options?.securitySchemes && Object.keys( options.securitySchemes ).length > 0
+                    ? { securitySchemes : options.securitySchemes }
+                    : {})
             }
         };
 
@@ -172,6 +228,11 @@ export class SwaggerSpecGenerator
         const registerSchema = ( schema: any ) => 
         {
             if( !schema ) { return schema }
+
+            if( schema.$schema )
+            {
+                delete schema.$schema;
+            }
       
             if( schema.$defs ) 
             {
@@ -180,6 +241,15 @@ export class SwaggerSpecGenerator
                     defs.set( key, rewriteDefRefs( val ));
                 }
                 delete schema.$defs;
+            }
+
+            if( schema.components?.schemas )
+            {
+                for( const [ key, val ] of Object.entries( schema.components.schemas ))
+                {
+                    defs.set( key, rewriteDefRefs( val ));
+                }
+                delete schema.components;
             }
       
             return rewriteDefRefs( schema );
@@ -202,8 +272,11 @@ export class SwaggerSpecGenerator
 
         for( const ep of registry.endpoints ) 
         {
-            // WS and internal-only routes are not part of the public HTTP OpenAPI spec
-            if( ep.httpMethod === 'WS' || ep.internal || ep.meta?.internal ) { continue }
+            // WS, internal, SEO, and (by default) RPC routes are not part of the public HTTP OpenAPI spec
+            const isRpc = ep.httpMethod === 'RPC' || ep.meta?.rpc || ep.meta?.event;
+            const isSeo = ep.seo || ep.meta?.seo;
+
+            if( ep.httpMethod === 'WS' || ep.internal || ep.meta?.internal || isSeo || ( isRpc && !options?.includeRpc )) { continue }
 
             const controllerInfo = registry.controllers.get( ep.controller );
 
@@ -255,7 +328,7 @@ export class SwaggerSpecGenerator
 
                 if( paramMeta.source === 'Param' ) 
                 {
-                    const schema = registerSchema( buildJsonSchema( type, checker ));
+                    const schema = registerSchema( buildJsonSchema( type, checker, schemaOptions ));
                     pathParams.push({
                         name     : paramMeta.name,
                         in       : 'path',
@@ -270,7 +343,7 @@ export class SwaggerSpecGenerator
                         : ( paramMeta.source === 'Cookie' || paramMeta.source === 'Cookies' )
                             ? 'cookie'
                             : 'query';
-                    const schema = registerSchema( buildJsonSchema( type, checker ));
+                    const schema = registerSchema( buildJsonSchema( type, checker, schemaOptions ));
 
                     if( paramMeta.name ) 
                     {
@@ -328,7 +401,7 @@ export class SwaggerSpecGenerator
                     }
                     else if( paramMeta.name )
                     {
-                        const schema = registerSchema( buildJsonSchema( type, checker ));
+                        const schema = registerSchema( buildJsonSchema( type, checker, schemaOptions ));
                         const existingProps = requestBody?.content?.['application/json']?.schema?.properties || {};
                         const existingReq: string[] = requestBody?.content?.['application/json']?.schema?.required || [];
                         const properties = { ...existingProps, [paramMeta.name] : schema };
@@ -351,7 +424,7 @@ export class SwaggerSpecGenerator
                     }
                     else
                     {
-                        const schema = registerSchema( buildJsonSchema( type, checker ));
+                        const schema = registerSchema( buildJsonSchema( type, checker, schemaOptions ));
                         requestBody = {
                             required : !paramMeta.optional,
                             content  : {
@@ -477,8 +550,15 @@ export class SwaggerSpecGenerator
 
             let responseSchema: any = { type : 'string' };
             const returned = unwrapReturnType( methodDecl, checker );
+            const isVoidReturn = Boolean(
+                returned
+                && !ep.meta?.sse
+                && (( returned.type.flags & ( ts.TypeFlags.Void | ts.TypeFlags.Undefined )) !== 0
+                    || checker.typeToString( returned.type ) === 'void'
+                    || checker.typeToString( returned.type ) === 'undefined' )
+            );
 
-            if( returned ) 
+            if( returned && !isVoidReturn ) 
             {
                 const returnType = returned.type;
 
@@ -493,7 +573,7 @@ export class SwaggerSpecGenerator
                 {
                     try 
                     {
-                        const rawSchema = buildJsonSchema( returnType, checker );
+                        const rawSchema = buildJsonSchema( returnType, checker, schemaOptions );
                         responseSchema = registerSchema( rawSchema );
                     }
                     catch( e ) 
@@ -514,18 +594,52 @@ export class SwaggerSpecGenerator
                     'application/json' : { schema : responseSchema }
                 };
 
+            const responses = isVoidReturn
+                ? {
+                    '204' : {
+                        description : 'No Content'
+                    }
+                }
+                : {
+                    '200' : {
+                        description : 'Successful Response',
+                        content     : responseContent
+                    }
+                };
+
             const operation: any =
             {
                 tags        : [ep.controller],
                 summary     : `${ep.controller}.${ep.methodName}`,
                 operationId : `${ep.controller}_${ep.methodName}`,
-                responses   : {
-                    '200' : {
-                        description : 'Successful Response',
-                        content     : responseContent
+                responses
+            };
+
+            if( Array.isArray( ep.guards ) && ep.guards.length > 0 )
+            {
+                const securityReqs: Record<string, string[]>[] = [];
+
+                for( const g of ep.guards )
+                {
+                    const gName = typeof g === 'string' ? g : g?.name;
+
+                    if( !gName ){ continue }
+
+                    const scopes = typeof g === 'object' ? extractGuardScopes( g.resolvers ) : [];
+                    const mapped = options?.guardSchemes?.[gName];
+                    const schemes = Array.isArray( mapped ) ? mapped : [ mapped ?? gName ];
+
+                    for( const scheme of schemes )
+                    {
+                        securityReqs.push({ [scheme] : scopes });
                     }
                 }
-            };
+
+                if( securityReqs.length > 0 )
+                {
+                    operation.security = securityReqs;
+                }
+            }
 
             const allParams = [...pathParams, ...queryParams];
 

@@ -19,6 +19,7 @@ export interface ServerWebSocket {
 }
 
 export type ValidationMode = 'strict' | 'relaxed' | 'strip';
+export type ValidationErrorFormat = 'default' | 'flat' | 'zod' | 'standard';
 
 export interface PeerCertSubject {
     C?            : string
@@ -102,19 +103,36 @@ export type SeoForward =
         body?  : Record<string, unknown>
     };
 
+const SEO_FALLTHROUGH_BRAND = Symbol.for( 'webergency.server.SeoFallthrough' );
+const FORWARD_INTENT_BRAND = Symbol.for( 'webergency.server.ForwardIntent' );
+const SERVER_RESPONSE_BRAND = Symbol.for( 'webergency.server.ServerResponse' );
+
 /** Thrown (control flow) when an `@Seo` handler returns void / undefined. */
 export class SeoFallthrough extends Error
 {
+    readonly [SEO_FALLTHROUGH_BRAND] = true;
+
     constructor()
     {
         super( 'SEO_FALLTHROUGH' );
         this.name = 'SeoFallthrough';
+    }
+
+    static [Symbol.hasInstance]( instance: unknown ): boolean
+    {
+        if( this !== SeoFallthrough )
+        {
+            return Function.prototype[Symbol.hasInstance].call( this, instance );
+        }
+
+        return Boolean( instance && typeof instance === 'object' && ( instance as any )[SEO_FALLTHROUGH_BRAND] === true );
     }
 }
 
 /** Thrown (control flow) when a handler requests an internal forward. */
 export class ForwardIntent extends Error
 {
+    readonly [FORWARD_INTENT_BRAND] = true;
     public readonly target : SeoForward;
 
     constructor( target: SeoForward )
@@ -122,6 +140,16 @@ export class ForwardIntent extends Error
         super( 'FORWARD' );
         this.name = 'ForwardIntent';
         this.target = target;
+    }
+
+    static [Symbol.hasInstance]( instance: unknown ): boolean
+    {
+        if( this !== ForwardIntent )
+        {
+            return Function.prototype[Symbol.hasInstance].call( this, instance );
+        }
+
+        return Boolean( instance && typeof instance === 'object' && ( instance as any )[FORWARD_INTENT_BRAND] === true );
     }
 }
 
@@ -195,7 +223,11 @@ export function isNullBodyStatus( status: number ): boolean
  * framework-built `Response`s so `NodeAdapter` can write `res.end(directBody)` in one call
  * without materializing a Web `ReadableStream` + `Readable.fromWeb().pipe()`.
  */
-const directResponseBodies = new WeakMap<Response, string | Uint8Array | null>();
+const DIRECT_RESPONSE_BODIES_KEY = Symbol.for( 'webergency.server.directResponseBodies' );
+const directResponseBodies: WeakMap<Response, string | Uint8Array | null> = (
+    ( globalThis as any )[DIRECT_RESPONSE_BODIES_KEY]
+    ?? (( globalThis as any )[DIRECT_RESPONSE_BODIES_KEY] = new WeakMap<Response, string | Uint8Array | null>())
+);
 
 export function tagDirectResponse( response: Response, directBody: string | Uint8Array | null ): Response
 {
@@ -221,7 +253,18 @@ export function getDirectResponseBody( response: Response ): string | Uint8Array
  */
 export class ServerResponse
 {
+    readonly [SERVER_RESPONSE_BRAND] = true;
     #status = 200;
+
+    static [Symbol.hasInstance]( instance: unknown ): boolean
+    {
+        if( this !== ServerResponse )
+        {
+            return Function.prototype[Symbol.hasInstance].call( this, instance );
+        }
+
+        return Boolean( instance && typeof instance === 'object' && ( instance as any )[SERVER_RESPONSE_BRAND] === true );
+    }
     #statusSet = false;
     #headersSet = false;
     #statusText?     : string;
@@ -276,6 +319,11 @@ export class ServerResponse
         this.#headersSet = true;
 
         return this;
+    }
+
+    public hasHeader( name: string ): boolean
+    {
+        return this.#headers.has( name );
     }
 
     public headers( init: Record<string, string> ): this
@@ -499,12 +547,12 @@ export function serializeCookie( name: string, value: string, options?: CookieOp
 
     if( !options ){ return out }
 
-    if( options.maxAge !== undefined )
+    if( options.maxAge !== undefined && Number.isFinite( options.maxAge ))
     {
         out += `; Max-Age=${Math.floor( options.maxAge )}`;
     }
 
-    if( options.expires )
+    if( options.expires && !Number.isNaN( options.expires.getTime()))
     {
         out += `; Expires=${options.expires.toUTCString()}`;
     }

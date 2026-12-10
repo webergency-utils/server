@@ -3,6 +3,8 @@ import { MultiBuffer } from './multibuffer.js';
 
 export { MultiBuffer, MultiBuffer as SimpleMultibuffer };
 
+const IS_LITTLE_ENDIAN = new Uint8Array( new Uint32Array([ 1 ]).buffer )[0] === 1;
+
 export function maskPayload( mask: Uint8Array | Buffer, payload: Uint8Array | Buffer ): void 
 {
     const len = payload.length;
@@ -22,7 +24,9 @@ export function maskPayload( mask: Uint8Array | Buffer, payload: Uint8Array | Bu
         const m1 = mask[( align + 1 ) & 3];
         const m2 = mask[( align + 2 ) & 3];
         const m3 = mask[( align + 3 ) & 3];
-        const mask32 = new Uint32Array( new Uint8Array([ m0, m1, m2, m3 ]).buffer )[0];
+        const mask32 = IS_LITTLE_ENDIAN
+            ? (( m0 | ( m1 << 8 ) | ( m2 << 16 ) | ( m3 << 24 )) >>> 0 )
+            : ((( m0 << 24 ) | ( m1 << 16 ) | ( m2 << 8 ) | m3 ) >>> 0 );
         const wordCount = ( len - i ) >>> 2;
         const words = new Uint32Array( payload.buffer, payload.byteOffset + i, wordCount );
 
@@ -62,6 +66,9 @@ const KNOWN_OPCODES = new Set([ OPCODE_CONTINUATION, OPCODE_TEXT, OPCODE_BINARY,
 
 /** Default inbound WebSocket message limit (16 MiB) when `wsOptions.maxPayload` is omitted. */
 export const DEFAULT_MAX_WS_PAYLOAD = 16 * 1024 * 1024;
+
+/** Maximum number of frames in a single fragmented WebSocket message (empty continuation DoS cap). */
+export const MAX_WS_FRAGMENTS = 1024;
 
 /** RFC 6455 §5.5: control frame payloads may not exceed 125 bytes. */
 const MAX_CONTROL_PAYLOAD = 125;
@@ -290,7 +297,7 @@ export class WebsocketFrame
     static read(
         rx_buffer: MultiBuffer,
         emit: Emit,
-        options?: { maxPayload? : number },
+        options?: { maxPayload? : number, maxFragments? : number },
         state: FrameReadState = {}
     ): void 
     {
@@ -362,11 +369,12 @@ export class WebsocketFrame
             // Extended length bytes have not arrived yet.
             if( !header_length ){ break }
 
-            // Fragments accumulate, so the limit applies to the assembled message.
-            const buffered = ( state.fragmentSize ?? 0 ) + payload_length;
+            // Fragments accumulate, so the limit applies to the assembled data message.
+            // Interleaved control frames never count toward the open fragmented message size.
+            const buffered = isControl ? payload_length : ( state.fragmentSize ?? 0 ) + payload_length;
             const maxPayload = options?.maxPayload !== undefined ? options.maxPayload : DEFAULT_MAX_WS_PAYLOAD;
 
-            if( buffered > maxPayload ) 
+            if( !isControl && buffered > maxPayload ) 
             {
                 emit( 'limit_exceeded' );
 
@@ -385,6 +393,9 @@ export class WebsocketFrame
             {
                 if( !emitControl( opcode, payload, emit )){ return }
 
+                // RFC 6455 §5.5.1: stop processing any remaining buffered frames after Close.
+                if( opcode === OPCODE_CLOSE ){ return }
+
                 continue;
             }
 
@@ -393,6 +404,18 @@ export class WebsocketFrame
                 if( state.fragmentOp === undefined )
                 {
                     return protocolError( emit, 'Continuation frame without an open message' );
+                }
+
+                const maxFragments = options?.maxFragments !== undefined ? options.maxFragments : MAX_WS_FRAGMENTS;
+
+                if( state.fragments!.length >= maxFragments )
+                {
+                    state.fragments = undefined;
+                    state.fragmentOp = undefined;
+                    state.fragmentSize = 0;
+                    emit( 'limit_exceeded' );
+
+                    return;
                 }
 
                 state.fragments!.push( payload );

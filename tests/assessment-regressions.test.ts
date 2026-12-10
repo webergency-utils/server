@@ -383,7 +383,7 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
 
             // Act
             const res = await server.fetch( new Request( 'http://localhost/chat', {
-                headers : { Upgrade : 'websocket' }
+                headers : { Upgrade : 'websocket', Connection : 'Upgrade' }
             }));
 
             // Assert
@@ -990,10 +990,10 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
 
             // Act — 2 WS upgrade requests to `/ws/room-a` and `/ws/room-b`
             const r1 = await server.fetch( new Request( 'http://localhost/ws/room-a', {
-                headers : { Upgrade : 'websocket' }
+                headers : { Upgrade : 'websocket', Connection : 'Upgrade' }
             }));
             const r2 = await server.fetch( new Request( 'http://localhost/ws/room-b', {
-                headers : { Upgrade : 'websocket' }
+                headers : { Upgrade : 'websocket', Connection : 'Upgrade' }
             }));
 
             // Assert
@@ -1671,7 +1671,7 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
             // WS with middleware + guard + 501 fallback cleans up request-scoped instances
             const wsEp = server.registry.getEndpoints().find( e => e.path === '/ws-mid' )!;
             const wsUpgradeRes = await server.fetch( new Request( 'http://localhost/ws-mid', {
-                headers : { Upgrade : 'websocket' }
+                headers : { Upgrade : 'websocket', Connection : 'Upgrade' }
             }));
             expect( wsUpgradeRes.status ).toBe( 501 );
 
@@ -1866,7 +1866,7 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                         fakeWsSock.write = (() => true ) as any;
                         fakeWsSock.end = (() => fakeWsSock ) as any;
                         const upgReq = new Request( 'http://localhost/ws-mid', {
-                            headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                            headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
                         });
                         ( upgReq as any ).nodeSocket = fakeWsSock;
                         ( upgReq as any ).nodeHead = Buffer.alloc( 0 );
@@ -2243,7 +2243,7 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                     sock.destroyed = false;
 
                     const req = new Request( 'http://localhost/ws-hold', {
-                        headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                        headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
                     });
                     ( req as any ).nodeSocket = sock;
                     ( req as any ).nodeHead = Buffer.alloc( 0 );

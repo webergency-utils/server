@@ -21,7 +21,7 @@ export type ModuleGraphInfo =
     };
 
 export interface ProjectRegistry {
-    controllers       : Map<string, { path : string, injections : Map<string, string> }>
+    controllers       : Map<string, { path : string, injections : Map<string, string>, scope? : number }>
     providers         : Map<string, { path : string, scope? : number }>
     modules           : Map<string, ModuleGraphInfo>
     guards            : Map<string, { path : string, params? : any[], isAsync? : boolean }>

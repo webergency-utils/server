@@ -115,7 +115,6 @@ export function ensureCustomMetadataBag( target: any ): Record<string | symbol, 
 }
 
 const fallbackBranchSerializers = new WeakMap<object, ( val: any ) => string>();
-let fallbackHasEntries = false;
 
 function upgradeBranchSerializersMap( map: WeakMap<object, ( val: any ) => string> ): WeakMap<object, ( val: any ) => string>
 {
@@ -123,7 +122,7 @@ function upgradeBranchSerializersMap( map: WeakMap<object, ( val: any ) => strin
 
     if( map !== fallbackBranchSerializers )
     {
-        fallbackHasEntries = true;
+        ( map as any ).__webergencyHasFallbackEntries = true;
     }
 
     const origGet = map.get.bind( map );
@@ -131,7 +130,8 @@ function upgradeBranchSerializersMap( map: WeakMap<object, ( val: any ) => strin
     const origHas = map.has.bind( map );
     const origDelete = map.delete.bind( map );
 
-    map.get = ( key: object ) => Context.get()?.branchSerializers?.get( key ) ?? ( fallbackHasEntries ? origGet( key ) : undefined );
+    map.get = ( key: object ) => Context.get()?.branchSerializers?.get( key )
+        ?? (( map as any ).__webergencyHasFallbackEntries ? origGet( key ) : undefined );
     map.set = ( key: object, value: ( val: any ) => string ) =>
     {
         const ctx = Context.get();
@@ -143,30 +143,37 @@ function upgradeBranchSerializersMap( map: WeakMap<object, ( val: any ) => strin
             return map;
         }
 
-        fallbackHasEntries = true;
+        ( map as any ).__webergencyHasFallbackEntries = true;
 
         return origSet( key, value );
     };
-    map.has = ( key: object ) => ( Context.get()?.branchSerializers?.has( key ) ?? false ) || ( fallbackHasEntries && origHas( key ));
+    map.has = ( key: object ) => ( Context.get()?.branchSerializers?.has( key ) ?? false )
+        || ( Boolean(( map as any ).__webergencyHasFallbackEntries ) && origHas( key ));
     map.delete = ( key: object ) =>
     {
         const ctx = Context.get();
 
         if( ctx?.branchSerializers?.delete( key )){ return true }
 
-        return fallbackHasEntries ? origDelete( key ) : false;
+        return ( map as any ).__webergencyHasFallbackEntries ? origDelete( key ) : false;
     };
     ( map as any ).__webergencyContextAware = true;
 
     return map;
 }
 
-const contextAwareBranchSerializers = upgradeBranchSerializersMap( fallbackBranchSerializers );
+const existingGlobalBranchSerializers = ( globalThis as any )[WEBERGENCY_BRANCH_SERIALIZERS];
+const contextAwareBranchSerializers = existingGlobalBranchSerializers instanceof WeakMap
+    ? upgradeBranchSerializersMap( existingGlobalBranchSerializers as WeakMap<object, ( val: any ) => string> )
+    : upgradeBranchSerializersMap( fallbackBranchSerializers );
 ( globalThis as any )[WEBERGENCY_BRANCH_SERIALIZERS] = contextAwareBranchSerializers;
 
 export function hasFallbackBranchSerializers(): boolean
 {
-    return fallbackHasEntries || ( globalThis as any )[WEBERGENCY_BRANCH_SERIALIZERS] !== contextAwareBranchSerializers;
+    const current = ( globalThis as any )[WEBERGENCY_BRANCH_SERIALIZERS];
+
+    return Boolean(( contextAwareBranchSerializers as any ).__webergencyHasFallbackEntries )
+        || current !== contextAwareBranchSerializers;
 }
 
 export function getBranchSerializers(): WeakMap<object, ( val: any ) => string>

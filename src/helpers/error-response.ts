@@ -24,9 +24,11 @@ function normalizeSecretKey( key: string ): string
 
 const SECRET_KEYS_NORMALIZED = new Set<string>( SECRET_KEYS.map( normalizeSecretKey ));
 
+const MAX_REDACT_DEPTH = 32;
+
 export function redactSecrets<T>( value: T ): T
 {
-    return redact( value, new WeakSet()) as T;
+    return redact( value, new WeakSet(), 0, false, false ) as T;
 }
 
 export function clientErrorBody( err: unknown, status = httpStatusFromError( err ), exposeErrors = false ): Record<string, any>
@@ -38,16 +40,7 @@ export function clientErrorBody( err: unknown, status = httpStatusFromError( err
 
     if( data )
     {
-        const body = { ...data };
-
-        delete body.stack;
-
-        if( status >= 500 )
-        {
-            delete body.debug;
-        }
-
-        return redactSecrets( body );
+        return redact( data, new WeakSet(), 0, true, status >= 500 ) as Record<string, any>;
     }
 
     if( status >= 500 && !exposeErrors )
@@ -96,7 +89,13 @@ function asErrorRecord( err: unknown ): { name? : string, message? : string, dat
     return { message : err === undefined || err === null ? '' : String( err ) };
 }
 
-function redact( value: unknown, activeAncestors: WeakSet<object> ): unknown
+function redact(
+    value: unknown,
+    activeAncestors: WeakSet<object>,
+    depth: number,
+    stripStack: boolean,
+    stripDebug: boolean
+): unknown
 {
     if( value === null || typeof value !== 'object' )
     {
@@ -128,13 +127,18 @@ function redact( value: unknown, activeAncestors: WeakSet<object> ): unknown
         return '[Circular]';
     }
 
+    if( depth >= MAX_REDACT_DEPTH )
+    {
+        return '[MaxDepth]';
+    }
+
     activeAncestors.add( value );
 
     try
     {
         if( Array.isArray( value ))
         {
-            return value.map(( item ) => redact( item, activeAncestors ));
+            return value.map(( item ) => redact( item, activeAncestors, depth + 1, stripStack, stripDebug ));
         }
 
         const out: Record<string, unknown> = {};
@@ -144,6 +148,16 @@ function redact( value: unknown, activeAncestors: WeakSet<object> ): unknown
         {
             const key = keys[i];
 
+            if( stripStack && key === 'stack' )
+            {
+                continue;
+            }
+
+            if( stripDebug && key === 'debug' )
+            {
+                continue;
+            }
+
             if( SECRET_KEYS_NORMALIZED.has( normalizeSecretKey( key )))
             {
                 out[key] = REDACTED;
@@ -151,7 +165,7 @@ function redact( value: unknown, activeAncestors: WeakSet<object> ): unknown
                 continue;
             }
 
-            out[key] = redact(( value as Record<string, unknown> )[key], activeAncestors );
+            out[key] = redact(( value as Record<string, unknown> )[key], activeAncestors, depth + 1, stripStack, stripDebug );
         }
 
         return out;

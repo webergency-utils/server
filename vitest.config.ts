@@ -23,10 +23,16 @@ export default defineConfig({
         testTimeout : 20_000,
         include     : ['tests/**/*.test.ts'],
         coverage    : {
-            provider : 'v8',
-            reporter : ['text', 'json', 'html', 'lcov'],
-            include  : ['src/**/*.ts'],
-            exclude : [
+            provider   : 'v8',
+            reporter   : ['text', 'json', 'html', 'lcov'],
+            include    : ['src/**/*.ts'],
+            thresholds : {
+                statements : 90,
+                branches   : 85,
+                functions  : 95,
+                lines      : 90
+            },
+            exclude    : [
                 '**/*.test.ts',
                 'tests/**',
                 // Pure type / barrel re-export entrypoints

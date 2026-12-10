@@ -7,17 +7,31 @@ import net from 'node:net';
 
 export { TCP_MAX_LINE_BYTES };
 
+/** Configuration options for {@link TcpMessageAdapter}. */
 export interface TcpMessageAdapterOptions
 {
+    /** TCP port to listen on (`0` requests an ephemeral OS-assigned port). */
     port                    : number
+    /** Interface(s) to bind. Omitted binds loopback (`127.0.0.1` and `::1`); `[]` binds wildcard. */
     host?                   : string | string[]
+    /** Expose raw 5xx error messages in error reply envelopes. Defaults to `false`. */
     exposeErrors?           : boolean
+    /** Maximum concurrent in-flight messages per TCP socket before pausing reads. Defaults to `128`. */
     maxConcurrentPerSocket? : number
+    /** Idle socket timeout in milliseconds (`0` or `false` disables). Defaults to `300_000`. */
+    idleTimeout?            : number | false
+    /** Maximum concurrent client sockets across all listeners (`0` or omitted = unlimited). */
+    maxConnections?         : number
 }
 
 const DEFAULT_LOOPBACK_HOSTS = [ '127.0.0.1', '::1' ];
 const DEFAULT_MAX_CONCURRENT_PER_SOCKET = 128;
+const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 
+/**
+ * Newline-delimited JSON (NDJSON) TCP transport implementing {@link MicroserviceAdapter}
+ * with per-socket concurrency backpressure, line-size caps, idle timeouts, and graceful drain.
+ */
 export class TcpMessageAdapter implements MicroserviceAdapter 
 {
     private servers                : net.Server[] = [];
@@ -29,6 +43,8 @@ export class TcpMessageAdapter implements MicroserviceAdapter
     private readonly host?         : string | string[];
     private exposeErrors           : boolean;
     private maxConcurrentPerSocket : number;
+    private idleTimeout            : number;
+    private maxConnections         : number;
 
     constructor(
         portOrOptions : number | TcpMessageAdapterOptions,
@@ -41,28 +57,59 @@ export class TcpMessageAdapter implements MicroserviceAdapter
             this.port = portOrOptions.port;
             this.host = portOrOptions.host;
             this.exposeErrors = Boolean( portOrOptions.exposeErrors );
-            this.maxConcurrentPerSocket = portOrOptions.maxConcurrentPerSocket ?? DEFAULT_MAX_CONCURRENT_PER_SOCKET;
+            this.maxConcurrentPerSocket = Math.max( 1, portOrOptions.maxConcurrentPerSocket ?? DEFAULT_MAX_CONCURRENT_PER_SOCKET );
+            this.idleTimeout = portOrOptions.idleTimeout === false
+                ? 0
+                : ( portOrOptions.idleTimeout ?? DEFAULT_IDLE_TIMEOUT_MS );
+            this.maxConnections = portOrOptions.maxConnections ?? 0;
         }
         else
         {
             this.port = portOrOptions;
             this.host = host;
             this.exposeErrors = Boolean( options?.exposeErrors );
-            this.maxConcurrentPerSocket = options?.maxConcurrentPerSocket ?? DEFAULT_MAX_CONCURRENT_PER_SOCKET;
+            this.maxConcurrentPerSocket = Math.max( 1, options?.maxConcurrentPerSocket ?? DEFAULT_MAX_CONCURRENT_PER_SOCKET );
+            this.idleTimeout = options?.idleTimeout === false
+                ? 0
+                : ( options?.idleTimeout ?? DEFAULT_IDLE_TIMEOUT_MS );
+            this.maxConnections = options?.maxConnections ?? 0;
         }
     }
 
+    /** Toggles whether raw 5xx error messages are included in TCP error replies. */
     public setExposeErrors( expose: boolean ): void
     {
         this.exposeErrors = expose;
     }
 
+    /** Binds TCP listener(s) and dispatches incoming NDJSON envelopes to `handler`. */
     async listen( handler: ( pattern: string, payload: any, connection: MessageConnection ) => Promise<any> ): Promise<void> 
     {
         const createTcpServer = () => net.createServer(( socket ) => 
         {
+            if( this.maxConnections > 0 && this.connections.size >= this.maxConnections )
+            {
+                socket.destroy();
+
+                return;
+            }
+
             this.connections.add( socket );
+
+            if( this.idleTimeout > 0 )
+            {
+                socket.setTimeout( this.idleTimeout, () =>
+                {
+                    if( !socket.destroyed )
+                    {
+                        socket.destroy();
+                    }
+                });
+            }
+
             const framer = new NdjsonLineFramer( TCP_MAX_LINE_BYTES );
+            const pendingLines: string[] = [];
+            let pendingHead = 0;
             let inFlight = 0;
 
             const handleLine = async ( line: string ): Promise<void> =>
@@ -162,33 +209,38 @@ export class TcpMessageAdapter implements MicroserviceAdapter
                 }
             };
 
-            socket.on( 'data', ( chunk ) => 
+            const pumpQueue = () =>
             {
-                const { lines, oversized } = framer.push( chunk );
-
-                if( oversized )
+                while( !socket.destroyed && inFlight < this.maxConcurrentPerSocket && pendingHead < pendingLines.length )
                 {
-                    socket.destroy();
+                    const line = pendingLines[pendingHead++];
 
-                    return;
-                }
+                    if( pendingHead >= pendingLines.length )
+                    {
+                        pendingLines.length = 0;
+                        pendingHead = 0;
+                    }
+                    else if( pendingHead > 64 && pendingHead * 2 >= pendingLines.length )
+                    {
+                        pendingLines.splice( 0, pendingHead );
+                        pendingHead = 0;
+                    }
 
-                for( const line of lines )
-                {
                     inFlight++;
                     this.activeHandlers++;
-
-                    if( inFlight >= this.maxConcurrentPerSocket )
-                    {
-                        socket.pause();
-                    }
 
                     void handleLine( line ).finally(() =>
                     {
                         inFlight--;
                         this.activeHandlers--;
 
-                        if( inFlight < this.maxConcurrentPerSocket && !socket.destroyed )
+                        pumpQueue();
+
+                        if(
+                            inFlight < this.maxConcurrentPerSocket
+                            && pendingHead >= pendingLines.length
+                            && !socket.destroyed
+                        )
                         {
                             socket.resume();
                         }
@@ -204,15 +256,48 @@ export class TcpMessageAdapter implements MicroserviceAdapter
                         }
                     });
                 }
+
+                if( !socket.destroyed && ( inFlight >= this.maxConcurrentPerSocket || pendingHead < pendingLines.length ))
+                {
+                    socket.pause();
+                }
+            };
+
+            socket.on( 'data', ( chunk ) => 
+            {
+                const { lines, oversized } = framer.push( chunk );
+
+                if( oversized )
+                {
+                    pendingLines.length = 0;
+                    pendingHead = 0;
+                    socket.destroy();
+
+                    return;
+                }
+
+                if( lines.length > 0 )
+                {
+                    for( let i = 0; i < lines.length; i++ )
+                    {
+                        pendingLines.push( lines[i]);
+                    }
+
+                    pumpQueue();
+                }
             });
 
             socket.on( 'close', () => 
             {
+                pendingLines.length = 0;
+                pendingHead = 0;
                 this.connections.delete( socket );
             });
 
             socket.on( 'error', () => 
             {
+                pendingLines.length = 0;
+                pendingHead = 0;
                 this.connections.delete( socket );
             });
         });
@@ -289,6 +374,7 @@ export class TcpMessageAdapter implements MicroserviceAdapter
         }
     }
 
+    /** Stops accepting new TCP connections while keeping existing sockets open for draining. */
     async stopAccepting(): Promise<void>
     {
         if( this.servers.length === 0 ){ return }
@@ -300,6 +386,7 @@ export class TcpMessageAdapter implements MicroserviceAdapter
         );
     }
 
+    /** Waits for in-flight message handlers to complete, up to `timeoutMs`. */
     async drain( timeoutMs = 10000 ): Promise<void>
     {
         if( this.activeHandlers <= 0 ){ return }
@@ -316,6 +403,7 @@ export class TcpMessageAdapter implements MicroserviceAdapter
         });
     }
 
+    /** Gracefully ends (or force-destroys after a short timeout) all client sockets and closes listeners. */
     async close(): Promise<void> 
     {
         const sockets = Array.from( this.connections );

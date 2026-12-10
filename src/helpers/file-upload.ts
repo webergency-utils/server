@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { join, extname, basename, resolve, sep } from 'node:path';
 import { parseSize } from './security.js';
 import
@@ -327,7 +327,26 @@ async function resolveDiskPath( options: FileFieldOptions, file: UploadedFile ):
         name = randomBytes( 16 ).toString( 'hex' ) + ext;
     }
 
-    return assertPathInsideRoot( destReal, join( destReal, sanitizeFilename( name )));
+    const finalPath = assertPathInsideRoot( destReal, join( destReal, sanitizeFilename( name )));
+
+    try
+    {
+        const stat = await lstat( finalPath );
+
+        if( stat.isSymbolicLink())
+        {
+            throw Object.assign( new Error( 'Upload target must not be a symbolic link' ), { status : 400 });
+        }
+    }
+    catch( err: any )
+    {
+        if( err?.code !== 'ENOENT' )
+        {
+            throw err;
+        }
+    }
+
+    return finalPath;
 }
 
 const EMPTY_FIELD_OPTIONS: FileFieldOptions = {};

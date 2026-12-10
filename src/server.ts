@@ -13,9 +13,11 @@ import
     Logger,
     SeoFallthrough,
     SeoForward,
-    tagDirectResponse
+    tagDirectResponse,
+    type ValidationErrorFormat
 }
     from './core/types.js';
+export type { ValidationErrorFormat };
 import { getModuleMeta } from './core/symbols.js';
 import { ServerRequest } from './core/server-request.js';
 import { Context, type RequestContext } from './core/context.js';
@@ -24,7 +26,7 @@ import { handleCors, isPreflight, mergeCorsConfigs } from './helpers/cors.js';
 import { mergeSecurityConfigs, generateSecurityHeaders, getAllowedContentTypesSet, isHostAllowed } from './helpers/security.js';
 import { mergeFileConfigs, resolveMultipartTotalLimit } from './helpers/file-upload.js';
 
-import { FINALIZED_RESPONSE, RequestProcessor, type ExecuteOptions } from './core/request-processor.js';
+import { FINALIZED_RESPONSE, formatValidationErrorPayload, RequestProcessor, type ExecuteOptions } from './core/request-processor.js';
 import { invokeGuards } from './core/guard-runner.js';
 import { RateLimiter } from './helpers/rate-limiter.js';
 import { ServerAdapter, normalizeHostList } from './adapters/adapter.js';
@@ -44,6 +46,7 @@ const MAX_FORWARD_DEPTH = 16;
 const DEFAULT_RP_EXECUTE = RequestProcessor.execute;
 
 
+/** Default {@link Logger} implementation that writes structured messages to `console`. */
 export class ConsoleLogger implements Logger 
 {
     info( message: any, context?: LogContext ) 
@@ -64,6 +67,7 @@ export class ConsoleLogger implements Logger
     }
 }
 
+/** Silent {@link Logger} implementation used when `ServerOptions.logs` is disabled. */
 export class NoOpLogger implements Logger 
 {
     info( message: any, context?: LogContext ) {}
@@ -72,37 +76,38 @@ export class NoOpLogger implements Logger
     debug( message: any, context?: LogContext ) {}
 }
 
+/** Configuration options for constructing a {@link Server} instance. */
 export interface ServerOptions {
-    port              : number
+    port                   : number
     /**
      * Network interface(s) or hostname(s) to bind the OS socket listener(s) to.
      * - Omitted / `undefined` / `[]`: runtime default wildcard binding.
      * - `string`: bind a single interface/hostname (e.g. `'127.0.0.1'`, `'0.0.0.0'`, `'::1'`).
      * - `string[]`: bind one listener per unique non-empty entry on `port`.
      */
-    host?             : string | string[]
-    cors?             : CorsOptions | boolean | string | null
-    security?         : SecurityOptions | boolean
+    host?                  : string | string[]
+    cors?                  : CorsOptions | boolean | string | null
+    security?              : SecurityOptions | boolean
     /** Global multipart / upload defaults (merged under module / `@File`). */
-    files?            : FileOptions
-    shutdownTimeout?  : number
-    controllers?      : any[]
-    providers?        : any[]
-    interceptors?     : any[]
-    guards?           : any[]
-    logs?             : boolean
-    logger?           : Logger
-    module?           : any | any[]
-    responseMode?     : 'strict' | 'relaxed' | 'strip'
-    tls?              : TlsOptions
+    files?                 : FileOptions
+    shutdownTimeout?       : number
+    controllers?           : any[]
+    providers?             : any[]
+    interceptors?          : any[]
+    guards?                : any[]
+    logs?                  : boolean
+    logger?                : Logger
+    module?                : any | any[]
+    responseMode?          : 'strict' | 'relaxed' | 'strip'
+    tls?                   : TlsOptions
     /**
      * Node `http.Server` / `https.Server` timeouts. Ignored on native Bun/Deno listeners;
      * honored when those runtimes fall back to Node-TLS compat. Defaults:
      * `headersTimeout` 60s, `requestTimeout` 300s, `keepAliveTimeout` 5s.
      */
-    headersTimeout?   : number
-    requestTimeout?   : number
-    keepAliveTimeout? : number
+    headersTimeout?        : number
+    requestTimeout?        : number
+    keepAliveTimeout?      : number
     /**
      * Optional liveness / readiness probes answered before routing.
      * - `true` → `GET /health` (live) and `GET /ready` (ready)
@@ -111,28 +116,37 @@ export interface ServerOptions {
      * Liveness is 200 while the process can answer. Readiness is 200 only when the
      * server is bootstrapped, listening (after `start()`), and not shutting down.
      */
-    health?           : boolean | { path? : string, readyPath? : string }
+    health?                : boolean | { path? : string, readyPath? : string }
     /**
      * When to trust X-Forwarded-For for @Ip and rate limiting.
      * - false / omit: never trust XFF (use TCP peer / 127.0.0.1)
      * - true: trust only loopback peers
      * - string[]: CIDR allowlist of immediate peers (e.g. `['10.0.0.0/8', '172.16.0.0/12']`)
      */
-    trustProxy?       : boolean | TrustProxy
+    trustProxy?            : boolean | TrustProxy
     /** Passed to typechecker `parse` for JSON and query, and to untyped JSON / urlencoded bodies. Hierarchical with Module / `@Reviver`. `null` opts out. */
-    reviver?          : Reviver | null
+    reviver?               : Reviver | null
     /**
      * Whether to expose raw `err.message` strings on 5xx responses when `err.data` is absent.
      * Defaults to `false` (returns `"Internal server error"` to prevent internal detail leaks).
      */
-    exposeErrors?     : boolean
+    exposeErrors?          : boolean
     /**
      * Whether to register process signal listeners (`SIGTERM`, `SIGINT`) for graceful shutdown.
      * Defaults to `true`. Set to `false` in tests or custom process environments.
      */
-    signals?          : boolean
+    signals?               : boolean
+    /**
+     * Output format for 400 request validation error payloads (`errors` field).
+     * - `'default'` (omitted): raw `IValidationError[]` array.
+     * - `'flat'`: `Record<path, string[]>` via `formatValidationErrors`.
+     * - `'zod'`: Zod-compatible issues via `toZodIssues`.
+     * - `'standard'`: Standard Schema v1 issues via `toStandardSchemaIssues`.
+     */
+    validationErrorFormat? : ValidationErrorFormat
 }
 
+/** Typed lifecycle and request event signatures emitted by {@link Server}. */
 export type ServerEvents = {
     start          : ( port: number ) => void
     beforeShutdown : () => void
@@ -140,6 +154,49 @@ export type ServerEvents = {
     request        : ( req: Request ) => void
     error          : ( err: Error ) => void
 };
+
+/** Bound network address information returned by {@link Server.address}. */
+export interface ServerAddress
+{
+    address : string
+    family  : string
+    port    : number
+}
+
+function normalizeAddressObject( addr: any ): ServerAddress | null
+{
+    if( !addr || typeof addr !== 'object' ){ return null }
+
+    const port = typeof addr.port === 'number' ? addr.port : undefined;
+
+    if( port === undefined ){ return null }
+
+    const address = typeof addr.address === 'string'
+        ? addr.address
+        : ( typeof addr.hostname === 'string' ? addr.hostname : '' );
+    const family = typeof addr.family === 'string'
+        ? addr.family
+        : ( address.includes( ':' ) ? 'IPv6' : 'IPv4' );
+
+    return { address, family, port };
+}
+
+function extractServerAddress( target: any ): ServerAddress | null
+{
+    if( !target ){ return null }
+
+    if( typeof target.address === 'function' )
+    {
+        return normalizeAddressObject( target.address());
+    }
+
+    if( target.addr && typeof target.addr === 'object' )
+    {
+        return normalizeAddressObject( target.addr );
+    }
+
+    return normalizeAddressObject( target );
+}
 
 function setCorsHeader( headers: Headers, key: string, value: string ): void
 {
@@ -312,6 +369,34 @@ function cancelResponseBody( res: Response ): void
     }
 }
 
+function hasConnectionUpgrade( request: Request ): boolean
+{
+    const conn = request.headers.get( 'connection' );
+
+    if( !conn ){ return false }
+
+    const parts = conn.split( ',' );
+
+    for( let i = 0; i < parts.length; i++ )
+    {
+        if( parts[i].trim().toLowerCase() === 'upgrade' )
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+interface ForwardTargetRef
+{
+    metadata : EndpointMetadata
+}
+
+/**
+ * Cross-runtime HTTP, SSE, and WebSocket server supporting Node.js, Bun, and Deno,
+ * with AOT-compiled validation/serialization, modular DI, guards, interceptors, CORS, and security headers.
+ */
 export class Server extends EventEmitter 
 {
     /** High-priority SEO route group (`@Seo`). */
@@ -321,9 +406,12 @@ export class Server extends EventEmitter
     /** Forward-only routes (`@Internal`). */
     private internalRouter = new Router();
     private activeRequests = 0;
+    private drainResolvers           : Array<() => void> = [];
     private serverAdapter?           : ServerAdapter;
     private _isShuttingDown = false;
+    private shutdownPromise?         : Promise<void>;
     private listening = false;
+    private startPromise?            : Promise<void>;
     private rateLimiter = new RateLimiter();
     private bootstrapped = false;
     private bootstrapPromise?        : Promise<void>;
@@ -371,6 +459,33 @@ export class Server extends EventEmitter
         ( this.serverAdapter as any ).nodeServer = val;
     }
 
+    /**
+     * Returns the bound network address and port of the primary listener,
+     * or `null` when the server is not currently listening.
+     */
+    public address(): ServerAddress | null
+    {
+        if( !this.listening || !this.serverAdapter ){ return null }
+
+        const adapter = this.serverAdapter as any;
+
+        if( typeof adapter.address === 'function' )
+        {
+            return normalizeAddressObject( adapter.address());
+        }
+
+        return extractServerAddress( adapter.nodeServer ?? adapter.servers?.[0]);
+    }
+
+    /**
+     * Bound listening port (including OS-assigned ephemeral ports when `port: 0`),
+     * or `undefined` when the server is not currently listening.
+     */
+    public get port(): number | undefined
+    {
+        return this.address()?.port;
+    }
+
     constructor( private options: ServerOptions ) 
     {
         super();
@@ -392,15 +507,18 @@ export class Server extends EventEmitter
             this.reportEndpointError( err, status, requestId );
         };
         const exposeErrors = Boolean( options.exposeErrors );
+        const validationErrorFormat = options.validationErrorFormat;
         this.defaultExecOptions = {
             exposeErrors,
-            onError : this.onEndpointError
+            onError : this.onEndpointError,
+            validationErrorFormat
         };
         this.baseFastExecOptions = {
             exposeErrors,
             onError             : this.onEndpointError,
             jsonHeadersTemplate : this.baseJsonHeadersTemplate,
-            baseHeadersTemplate : this.baseBaseHeadersTemplate
+            baseHeadersTemplate : this.baseBaseHeadersTemplate,
+            validationErrorFormat
         };
 
         if( options.signals !== false )
@@ -619,11 +737,43 @@ export class Server extends EventEmitter
         this.sigintListener = undefined;
     }
 
-    public async shutdown( _signal?: string ) 
+    private decrementActiveRequests(): void
+    {
+        this.activeRequests--;
+
+        if( this.activeRequests <= 0 && this.drainResolvers.length > 0 )
+        {
+            const resolvers = this.drainResolvers.splice( 0 );
+
+            for( const resolve of resolvers )
+            {
+                resolve();
+            }
+        }
+    }
+
+    /** Gracefully stops accepting new connections, drains active requests, and destroys DI providers. */
+    public shutdown( _signal?: string ): Promise<void>
     {
         this.removeSignals();
 
-        if( this._isShuttingDown ){ return }
+        if( this.shutdownPromise )
+        {
+            return this.shutdownPromise;
+        }
+
+        if( this._isShuttingDown )
+        {
+            return Promise.resolve();
+        }
+
+        this.shutdownPromise = this.performShutdown();
+
+        return this.shutdownPromise;
+    }
+
+    private async performShutdown(): Promise<void>
+    {
         this._isShuttingDown = true;
         this.listening = false;
 
@@ -634,8 +784,7 @@ export class Server extends EventEmitter
             await this.serverAdapter.close();
         }
 
-        const timeout = this.options.shutdownTimeout || 10000;
-        const startTime = Date.now();
+        const timeout = this.options.shutdownTimeout ?? 10000;
 
         if( this.options.logs ) 
         {
@@ -646,27 +795,47 @@ export class Server extends EventEmitter
             });
         }
 
-        const checkActive = async () => 
+        if( this.activeRequests > 0 )
         {
-            while( this.activeRequests > 0 ) 
+            if( timeout > 0 )
             {
-                if( Date.now() - startTime > timeout ) 
+                const timedOut = await new Promise<boolean>(( resolve ) =>
                 {
-                    if( this.options.logs ) 
+                    const onDrain = () =>
                     {
-                        this.logger.warn( `Shutdown timed out after ${timeout}ms. Force killing ${this.activeRequests} remaining requests.`, {
-                            type           : 'server_shutdown',
-                            reason         : 'timeout',
-                            activeRequests : this.activeRequests
-                        });
-                    }
-                    break;
-                }
-                await new Promise( r => setTimeout( r, 100 ));
-            }
-        };
+                        clearTimeout( timer );
+                        resolve( false );
+                    };
+                    const timer = setTimeout(() =>
+                    {
+                        const idx = this.drainResolvers.indexOf( onDrain );
 
-        await checkActive();
+                        if( idx !== -1 ){ this.drainResolvers.splice( idx, 1 ) }
+
+                        resolve( true );
+                    }, timeout );
+                    timer.unref?.();
+                    this.drainResolvers.push( onDrain );
+                });
+
+                if( timedOut && this.activeRequests > 0 && this.options.logs )
+                {
+                    this.logger.warn( `Shutdown timed out after ${timeout}ms. Force killing ${this.activeRequests} remaining requests.`, {
+                        type           : 'server_shutdown',
+                        reason         : 'timeout',
+                        activeRequests : this.activeRequests
+                    });
+                }
+            }
+            else if( this.options.logs )
+            {
+                this.logger.warn( `Shutdown timed out after ${timeout}ms. Force killing ${this.activeRequests} remaining requests.`, {
+                    type           : 'server_shutdown',
+                    reason         : 'timeout',
+                    activeRequests : this.activeRequests
+                });
+            }
+        }
 
         // Anything still open after the drain window (or still mid-flight on timeout) is cut.
         this.serverAdapter?.closeAllConnections?.();
@@ -705,7 +874,30 @@ export class Server extends EventEmitter
         return new NodeAdapter();
     }
 
+    /** Bootstraps the application registry and starts listening on the configured host/port. */
     public async start() 
+    {
+        if( this.listening ){ return }
+
+        if( this.startPromise )
+        {
+            return this.startPromise;
+        }
+
+        const work = this.performStart();
+        this.startPromise = work;
+
+        try
+        {
+            await work;
+        }
+        finally
+        {
+            this.startPromise = undefined;
+        }
+    }
+
+    private async performStart(): Promise<void>
     {
         await this.ensureReady();
 
@@ -720,46 +912,61 @@ export class Server extends EventEmitter
             });
         }
 
-        this.serverAdapter = this.selectAdapter( runtime );
+        const adapter = this.selectAdapter( runtime );
+        this.serverAdapter = adapter;
         const hosts = normalizeHostList( this.options.host );
-        await runWithRegistry( this.registry, async () =>
-        {
-            const httpOpts: NodeHttpOptions = {
-                headersTimeout     : this.options.headersTimeout,
-                requestTimeout     : this.options.requestTimeout,
-                keepAliveTimeout   : this.options.keepAliveTimeout,
-                maxRequestBodySize : this.resolveMaxRequestBodySize()
-            };
 
-            if( hosts.length > 0 )
+        try
+        {
+            await runWithRegistry( this.registry, async () =>
             {
-                await this.serverAdapter!.listen( port, this.fetch, this.options.tls, httpOpts, this.options.host );
-            }
-            else
+                const httpOpts: NodeHttpOptions = {
+                    headersTimeout     : this.options.headersTimeout,
+                    requestTimeout     : this.options.requestTimeout,
+                    keepAliveTimeout   : this.options.keepAliveTimeout,
+                    maxRequestBodySize : this.resolveMaxRequestBodySize()
+                };
+
+                if( hosts.length > 0 )
+                {
+                    await adapter.listen( port, this.fetch, this.options.tls, httpOpts, this.options.host );
+                }
+                else
+                {
+                    await adapter.listen( port, this.fetch, this.options.tls, httpOpts );
+                }
+            });
+        }
+        catch( err )
+        {
+            if( this.serverAdapter === adapter )
             {
-                await this.serverAdapter!.listen( port, this.fetch, this.options.tls, httpOpts );
+                this.serverAdapter = undefined;
             }
-        });
+
+            throw err;
+        }
 
         this.listening = true;
 
+        const boundPort = this.port ?? port;
         const protocol = this.options.tls ? 'https' : 'http';
 
         if( this.options.logs ) 
         {
             const displayHosts = hosts.length > 0 ? hosts : ['localhost'];
             const urls = displayHosts
-                .map(( h ) => `${protocol}://${h.includes( ':' ) && !h.startsWith( '[' ) ? `[${h}]` : h}:${port}` )
+                .map(( h ) => `${protocol}://${h.includes( ':' ) && !h.startsWith( '[' ) ? `[${h}]` : h}:${boundPort}` )
                 .join( ', ' );
 
             this.logger.info( `${runtime} server running at ${urls}`, {
                 type : 'server_start',
                 runtime,
-                port
+                port : boundPort
             });
         }
 
-        this.internalEmit( 'start', port );
+        this.internalEmit( 'start', boundPort );
     }
 
     /** 204 with `Allow`, per RFC 9110 for an OPTIONS request with no user handler. */
@@ -805,10 +1012,11 @@ export class Server extends EventEmitter
         if( securityConfig === undefined )
         {
             return {
-                exposeErrors        : Boolean( this.options.exposeErrors ),
-                onError             : this.onEndpointError,
-                jsonHeadersTemplate : NO_SEC_JSON_HEADERS_TEMPLATE,
-                baseHeadersTemplate : NO_SEC_BASE_HEADERS_TEMPLATE
+                exposeErrors          : Boolean( this.options.exposeErrors ),
+                onError               : this.onEndpointError,
+                jsonHeadersTemplate   : NO_SEC_JSON_HEADERS_TEMPLATE,
+                baseHeadersTemplate   : NO_SEC_BASE_HEADERS_TEMPLATE,
+                validationErrorFormat : this.options.validationErrorFormat
             };
         }
 
@@ -817,10 +1025,11 @@ export class Server extends EventEmitter
         if( !cached )
         {
             cached = {
-                exposeErrors        : Boolean( this.options.exposeErrors ),
-                onError             : this.onEndpointError,
-                jsonHeadersTemplate : getCompiledJsonHeadersTemplate( securityConfig ),
-                baseHeadersTemplate : getCompiledBaseHeadersTemplate( securityConfig )
+                exposeErrors          : Boolean( this.options.exposeErrors ),
+                onError               : this.onEndpointError,
+                jsonHeadersTemplate   : getCompiledJsonHeadersTemplate( securityConfig ),
+                baseHeadersTemplate   : getCompiledBaseHeadersTemplate( securityConfig ),
+                validationErrorFormat : this.options.validationErrorFormat
             };
             this.fastExecOptionsCache.set( securityConfig, cached );
         }
@@ -832,9 +1041,15 @@ export class Server extends EventEmitter
         metadata: EndpointMetadata,
         sreq: ServerRequest,
         securityConfig: SecurityOptions | undefined,
-        request: Request
+        request: Request,
+        targetRef?: ForwardTargetRef
     ): Promise<Response>
     {
+        if( targetRef )
+        {
+            targetRef.metadata = metadata;
+        }
+
         try
         {
             return await this.runEndpointTimed( metadata, sreq, securityConfig );
@@ -843,7 +1058,7 @@ export class Server extends EventEmitter
         {
             if( err instanceof ForwardIntent )
             {
-                return this.executeForward( err.target, sreq, request );
+                return this.executeForward( err.target, sreq, request, targetRef );
             }
 
             throw err;
@@ -904,6 +1119,7 @@ export class Server extends EventEmitter
 
         sreq.signal = controller.signal;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
         const work = RequestProcessor.execute( metadata, sreq, securityConfig, this.registry, this.defaultExecOptions );
 
         try
@@ -914,6 +1130,7 @@ export class Server extends EventEmitter
                 {
                     timer = setTimeout(() =>
                     {
+                        timedOut = true;
                         controller.abort();
                         reject( Object.assign( new Error( `Request Timeout (${timeoutMs}ms)` ), { status : 408 }));
                     }, timeoutMs );
@@ -924,7 +1141,15 @@ export class Server extends EventEmitter
         finally
         {
             if( timer !== undefined ) { clearTimeout( timer ) }
-            void work.catch(() => undefined );
+
+            if( timedOut )
+            {
+                void work.then(( lateRes ) => cancelResponseBody( lateRes ), () => undefined );
+            }
+            else
+            {
+                void work.catch(() => undefined );
+            }
         }
     }
 
@@ -932,7 +1157,12 @@ export class Server extends EventEmitter
      * Internal rewrite: look up `method`+`path` on public ∪ internal (SEO skipped).
      * Nested forwards are allowed up to {@link MAX_FORWARD_DEPTH}; cycles are rejected.
      */
-    private async executeForward( target: SeoForward, sreq: ServerRequest, request: Request ): Promise<Response>
+    private async executeForward(
+        target: SeoForward,
+        sreq: ServerRequest,
+        request: Request,
+        targetRef?: ForwardTargetRef
+    ): Promise<Response>
     {
         const method = target.method.toUpperCase();
         const path = target.path.startsWith( '/' ) ? target.path : `/${target.path}`;
@@ -950,6 +1180,11 @@ export class Server extends EventEmitter
                 new Error( `Forward target not found: ${method} ${path}` ),
                 { status : 500 }
             );
+        }
+
+        if( targetRef )
+        {
+            targetRef.metadata = match.metadata;
         }
 
         sreq.params = match.params;
@@ -970,13 +1205,13 @@ export class Server extends EventEmitter
         this.enforceSecurityGates( securityConfig, request, sreq, method, match.metadata.path );
 
         // runEndpoint (not Timed alone) so a nested ForwardIntent can hop again.
-        return await this.runEndpoint( match.metadata, sreq, securityConfig, request );
+        return await this.runEndpoint( match.metadata, sreq, securityConfig, request, targetRef );
     }
 
     /** @internal */
     public fetch = ( request: Request ): Promise<Response> => 
     {
-        if( this.hasHealthProbe && request.method === 'GET' )
+        if( this.hasHealthProbe && ( request.method === 'GET' || request.method === 'HEAD' ))
         {
             const pathname = pathnameFromUrl( request.url );
 
@@ -1000,6 +1235,7 @@ export class Server extends EventEmitter
      */
     private async answerHealthProbeForPath( request: Request, pathname: string ): Promise<Response>
     {
+        const isHead = request.method === 'HEAD';
         const requestId = resolveRequestId( request );
         const headers = {
             'Content-Type'      : 'application/json',
@@ -1008,7 +1244,7 @@ export class Server extends EventEmitter
 
         if( pathname === this.healthLivePath )
         {
-            const body = JSON.stringify({ status : 'ok' });
+            const body = isHead ? null : JSON.stringify({ status : 'ok' });
 
             return tagDirectResponse( new Response( body, { status : 200, headers }), body );
         }
@@ -1019,13 +1255,13 @@ export class Server extends EventEmitter
         }
         catch
         {
-            const body = JSON.stringify({ status : 'not_ready' });
+            const body = isHead ? null : JSON.stringify({ status : 'not_ready' });
 
             return tagDirectResponse( new Response( body, { status : 503, headers }), body );
         }
 
         const ready = this.isReady();
-        const body = JSON.stringify({ status : ready ? 'ready' : 'not_ready' });
+        const body = isHead ? null : JSON.stringify({ status : ready ? 'ready' : 'not_ready' });
 
         return tagDirectResponse( new Response( body, { status : ready ? 200 : 503, headers }), body );
     }
@@ -1200,6 +1436,40 @@ export class Server extends EventEmitter
         }
     }
 
+    private enforceHostAndRateLimit(
+        cfg: SecurityOptions | undefined,
+        request: Request,
+        sreq: ServerRequest,
+        method: string,
+        routeKey: string
+    ): void
+    {
+        const hasGates = cfg === this.baseSecurityConfig
+            ? this.baseHasSecurityGates
+            : hasSecurityGates( cfg );
+
+        if( !hasGates ){ return }
+
+        if( cfg?.allowedHosts && cfg.allowedHosts !== true && !isHostAllowed( request.headers.get( 'host' ), cfg ))
+        {
+            throw Object.assign( new Error( 'Forbidden: Disallowed Host' ), { status : 403 });
+        }
+
+        if( cfg?.rateLimit )
+        {
+            const ip = sreq.ip;
+            const limit = this.rateLimiter.consume( ip, routeKey, cfg.rateLimit, method );
+
+            if( !limit.allowed )
+            {
+                throw Object.assign( new Error( 'Too Many Requests' ), {
+                    status  : 429,
+                    headers : { 'Retry-After' : String( limit.retryAfter ) }
+                });
+            }
+        }
+    }
+
     private enforceSecurityGates(
         cfg: SecurityOptions | undefined,
         request: Request,
@@ -1310,7 +1580,10 @@ export class Server extends EventEmitter
 
             if( this.options.logs ) 
             {
-                this.logger.error( `Server Error: ${err.message}`, {
+                const errMsg = err && typeof err === 'object' && typeof err.message === 'string'
+                    ? err.message
+                    : String( err );
+                this.logger.error( `Server Error: ${errMsg}`, {
                     type  : 'error',
                     error : errorLogFields( err ) as any,
                     requestId
@@ -1361,7 +1634,7 @@ export class Server extends EventEmitter
         }
         finally
         {
-            this.activeRequests--;
+            this.decrementActiveRequests();
         }
     }
 
@@ -1375,9 +1648,12 @@ export class Server extends EventEmitter
         requestId: string,
         finalMatch: RouteMatch,
         activeCors: CorsOptions | undefined,
-        activeSecurity: SecurityOptions | undefined
+        activeSecurity: SecurityOptions | undefined,
+        targetRef?: ForwardTargetRef
     ): Promise<Response>
     {
+        const ref: ForwardTargetRef = targetRef ?? { metadata : finalMatch.metadata };
+
         try
         {
             let response: Response;
@@ -1390,7 +1666,7 @@ export class Server extends EventEmitter
             {
                 if( err instanceof ForwardIntent )
                 {
-                    response = await this.executeForward( err.target, sreq, request );
+                    response = await this.executeForward( err.target, sreq, request, ref );
                 }
                 else
                 {
@@ -1398,7 +1674,14 @@ export class Server extends EventEmitter
                 }
             }
 
-            response = this.finalizeResponse( response, request, requestId, activeCors, activeSecurity );
+            const finalCors = ref.metadata !== finalMatch.metadata
+                ? this.resolveEndpointCors( ref.metadata )
+                : activeCors;
+            const finalSecurity = ref.metadata !== finalMatch.metadata
+                ? this.resolveEndpointSecurity( ref.metadata )
+                : activeSecurity;
+
+            response = this.finalizeResponse( response, request, requestId, finalCors, finalSecurity );
             this.logRequestEnd( startTime, method, path, response.status, requestId );
 
             if( method === 'HEAD' )
@@ -1411,13 +1694,17 @@ export class Server extends EventEmitter
                 }), null );
             }
 
-            this.activeRequests--;
+            this.decrementActiveRequests();
 
             return response;
         }
         catch( err: any )
         {
-            return this.handleFetchError( err, request, sreq, method, path, startTime, requestId, finalMatch );
+            const errMatch = ref.metadata !== finalMatch.metadata
+                ? { metadata : ref.metadata, params : sreq.params }
+                : finalMatch;
+
+            return this.handleFetchError( err, request, sreq, method, path, startTime, requestId, errMatch );
         }
     }
 
@@ -1443,7 +1730,9 @@ export class Server extends EventEmitter
         this.activeRequests++;
         const startTime = this.options.logs ? Date.now() : 0;
         const rawMethod = request.method;
-        const isUpgrade = rawMethod === 'GET' && request.headers.get( 'upgrade' )?.toLowerCase() === 'websocket';
+        const isUpgrade = rawMethod === 'GET'
+            && request.headers.get( 'upgrade' )?.toLowerCase() === 'websocket'
+            && hasConnectionUpgrade( request );
         const method = isUpgrade ? 'WS' : rawMethod;
         const sreq = ServerRequest.createInternal(
             request,
@@ -1481,6 +1770,8 @@ export class Server extends EventEmitter
 
             if( !pubMatch )
             {
+                this.enforceHostAndRateLimit( this.baseSecurityConfig, request, sreq, method, '*' );
+
                 const externalAllowed = publicLookup.allowed;
                 const wrongMethod = externalAllowed.length > 0;
                 const status = wrongMethod ? 405 : 404;
@@ -1503,7 +1794,7 @@ export class Server extends EventEmitter
                     }), null );
                 }
 
-                this.activeRequests--;
+                this.decrementActiveRequests();
 
                 return Promise.resolve( res );
             }
@@ -1523,7 +1814,8 @@ export class Server extends EventEmitter
 
             if( activeCors || activeSecurity?.timeout || RequestProcessor.execute !== DEFAULT_RP_EXECUTE )
             {
-                const work = this.runEndpoint( pubMatch.metadata, sreq, activeSecurity, request );
+                const targetRef: ForwardTargetRef = { metadata : pubMatch.metadata };
+                const work = this.runEndpoint( pubMatch.metadata, sreq, activeSecurity, request, targetRef );
 
                 return this.finishPublicAsync(
                     work,
@@ -1535,7 +1827,8 @@ export class Server extends EventEmitter
                     requestId,
                     pubMatch,
                     activeCors,
-                    activeSecurity
+                    activeSecurity,
+                    targetRef
                 );
             }
 
@@ -1577,7 +1870,7 @@ export class Server extends EventEmitter
                 }), null );
             }
 
-            this.activeRequests--;
+            this.decrementActiveRequests();
 
             return Promise.resolve( response );
         }
@@ -1587,9 +1880,10 @@ export class Server extends EventEmitter
             {
                 const activeSecurity = finalMatch ? this.resolveEndpointSecurity( finalMatch.metadata ) : this.baseSecurityConfig;
                 const activeCors = finalMatch ? this.resolveEndpointCors( finalMatch.metadata ) : this.baseCorsConfig;
+                const targetRef: ForwardTargetRef = { metadata : finalMatch!.metadata };
 
                 return this.finishPublicAsync(
-                    this.executeForward( err.target, sreq, request ),
+                    this.executeForward( err.target, sreq, request, targetRef ),
                     request,
                     sreq,
                     method,
@@ -1598,7 +1892,8 @@ export class Server extends EventEmitter
                     requestId,
                     finalMatch!,
                     activeCors,
-                    activeSecurity
+                    activeSecurity,
+                    targetRef
                 );
             }
 
@@ -1650,7 +1945,7 @@ export class Server extends EventEmitter
                 if( securityConfig?.allowedHosts && securityConfig.allowedHosts !== true && !isHostAllowed( request.headers.get( 'host' ), securityConfig ))
                 {
                     this.logRequestEnd( startTime, method, path, 403, requestId, 'Disallowed Host' );
-                    this.activeRequests--;
+                    this.decrementActiveRequests();
 
                     const body = JSON.stringify({ success : false, error : 'Forbidden: Disallowed Host' });
 
@@ -1666,12 +1961,26 @@ export class Server extends EventEmitter
                     );
                 }
 
+                if( securityConfig?.rateLimit )
+                {
+                    const routeKey = finalMatch ? finalMatch.metadata.path : '*';
+                    const limit = this.rateLimiter.consume( sreq.ip, routeKey, securityConfig.rateLimit, method );
+
+                    if( !limit.allowed )
+                    {
+                        throw Object.assign( new Error( 'Too Many Requests' ), {
+                            status  : 429,
+                            headers : { 'Retry-After' : String( limit.retryAfter ) }
+                        });
+                    }
+                }
+
                 const corsRes = corsConfig ? handleCors( request, corsConfig ) : null;
 
                 if( corsRes instanceof Response ) 
                 {
                     this.logRequestEnd( startTime, method, path, corsRes.status, requestId, 'CORS Preflight' );
-                    this.activeRequests--;
+                    this.decrementActiveRequests();
 
                     return this.finalizeResponse( corsRes, request, requestId, undefined, securityConfig );
                 }
@@ -1679,7 +1988,7 @@ export class Server extends EventEmitter
                 if( !finalMatch ) 
                 {
                     this.logRequestEnd( startTime, method, path, 404, requestId, 'Not Found' );
-                    this.activeRequests--;
+                    this.decrementActiveRequests();
 
                     return this.finalizeResponse(
                         tagDirectResponse( new Response( 'Not Found', { status : 404 }), 'Not Found' ),
@@ -1691,7 +2000,7 @@ export class Server extends EventEmitter
                 }
 
                 this.logRequestEnd( startTime, method, path, 204, requestId );
-                this.activeRequests--;
+                this.decrementActiveRequests();
 
                 return this.finalizeResponse(
                     this.optionsResponse( path, this.resolveExternalAllowed( path, publicLookup )),
@@ -1706,10 +2015,18 @@ export class Server extends EventEmitter
             // matched; otherwise the framework answers with Allow.
             if( method === 'OPTIONS' && !match ) 
             {
+                this.enforceHostAndRateLimit(
+                    securityConfig,
+                    request,
+                    sreq,
+                    method,
+                    finalMatch ? finalMatch.metadata.path : '*'
+                );
+
                 if( !finalMatch ) 
                 {
                     this.logRequestEnd( startTime, method, path, 404, requestId, 'Not Found' );
-                    this.activeRequests--;
+                    this.decrementActiveRequests();
 
                     return this.finalizeResponse(
                         tagDirectResponse( new Response( 'Not Found', { status : 404 }), 'Not Found' ),
@@ -1721,7 +2038,7 @@ export class Server extends EventEmitter
                 }
 
                 this.logRequestEnd( startTime, method, path, 204, requestId );
-                this.activeRequests--;
+                this.decrementActiveRequests();
 
                 return this.finalizeResponse(
                     this.optionsResponse( path, this.resolveExternalAllowed( path, publicLookup )),
@@ -1734,6 +2051,8 @@ export class Server extends EventEmitter
 
             if( !finalMatch && seoMatches.length === 0 ) 
             {
+                this.enforceHostAndRateLimit( this.baseSecurityConfig, request, sreq, method, '*' );
+
                 // The path exists under other verbs, so this is 405 + Allow, not 404. An
                 // upgrade request is exempt: WS is a transport, not an advertised method.
                 const externalAllowed = isUpgrade ? EMPTY_SEO_MATCHES as unknown as string[] : this.resolveExternalAllowed( path, publicLookup );
@@ -1742,7 +2061,7 @@ export class Server extends EventEmitter
                 const body = wrongMethod ? 'Method Not Allowed' : 'Not Found';
 
                 this.logRequestEnd( startTime, method, path, status, requestId, body );
-                this.activeRequests--;
+                this.decrementActiveRequests();
 
                 const res = tagDirectResponse( new Response( body, {
                     status,
@@ -1778,7 +2097,7 @@ export class Server extends EventEmitter
                     )
                     {
                         this.logRequestEnd( startTime, method, path, 403, requestId, 'WS Origin Forbidden' );
-                        this.activeRequests--;
+                        this.decrementActiveRequests();
 
                         return this.finalizeResponse(
                             tagDirectResponse( new Response( 'Forbidden: Origin not allowed', { status : 403 }), 'Forbidden: Origin not allowed' ),
@@ -1825,11 +2144,9 @@ export class Server extends EventEmitter
 
                         if( !ctx.success ) 
                         {
-                            const badBody = JSON.stringify({
-                                success : false,
-                                message : 'request validation failed',
-                                errors  : ctx.errors
-                            });
+                            const badBody = JSON.stringify(
+                                formatValidationErrorPayload( ctx.errors, this.options.validationErrorFormat )
+                            );
 
                             return this.finalizeResponse( tagDirectResponse( new Response( badBody, {
                                 status  : 400,
@@ -1872,7 +2189,7 @@ export class Server extends EventEmitter
                     }
                 });
 
-                this.activeRequests--;
+                this.decrementActiveRequests();
 
                 return wsOut;
             }
@@ -1880,6 +2197,7 @@ export class Server extends EventEmitter
             let response: Response | undefined;
             let activeSecurity = securityConfig;
             let activeCors = corsConfig;
+            let forwardRef: ForwardTargetRef | undefined;
 
             // Try SEO matches in specificity order; void → next; forward → internal hop.
             for( const seoMatch of seoMatches )
@@ -1892,7 +2210,8 @@ export class Server extends EventEmitter
 
                 try
                 {
-                    response = await this.runEndpoint( seoMatch.metadata, sreq, activeSecurity, request );
+                    forwardRef = { metadata : seoMatch.metadata };
+                    response = await this.runEndpoint( seoMatch.metadata, sreq, activeSecurity, request, forwardRef );
                     break;
                 }
                 catch( err: any )
@@ -1900,7 +2219,13 @@ export class Server extends EventEmitter
                     if( err instanceof SeoFallthrough )
                     {
                         response = undefined;
+                        forwardRef = undefined;
                         continue;
+                    }
+
+                    if( forwardRef && forwardRef.metadata !== seoMatch.metadata )
+                    {
+                        finalMatch = { metadata : forwardRef.metadata, params : sreq.params };
                     }
 
                     throw err;
@@ -1914,6 +2239,8 @@ export class Server extends EventEmitter
 
                 if( !pubMatch )
                 {
+                    this.enforceHostAndRateLimit( this.baseSecurityConfig, request, sreq, method, '*' );
+
                     // SEO already declined (void fallthrough): do not advertise SEO verbs as Allow.
                     const allowedAfterSeo = publicLookup.allowed;
                     const wrongMethod = allowedAfterSeo.length > 0;
@@ -1925,7 +2252,7 @@ export class Server extends EventEmitter
                     }), body );
 
                     this.logRequestEnd( startTime, method, path, status, requestId, body );
-                    this.activeRequests--;
+                    this.decrementActiveRequests();
 
                     return this.finalizeResponse( res, request, requestId, this.baseCorsConfig, this.baseSecurityConfig );
                 }
@@ -1935,7 +2262,27 @@ export class Server extends EventEmitter
                 activeSecurity = this.resolveEndpointSecurity( pubMatch.metadata );
                 activeCors = this.resolveEndpointCors( pubMatch.metadata );
                 this.enforceSecurityGates( activeSecurity, request, sreq, method, pubMatch.metadata.path );
-                response = await this.runEndpoint( pubMatch.metadata, sreq, activeSecurity, request );
+                forwardRef = { metadata : pubMatch.metadata };
+
+                try
+                {
+                    response = await this.runEndpoint( pubMatch.metadata, sreq, activeSecurity, request, forwardRef );
+                }
+                catch( err )
+                {
+                    if( forwardRef.metadata !== pubMatch.metadata )
+                    {
+                        finalMatch = { metadata : forwardRef.metadata, params : sreq.params };
+                    }
+
+                    throw err;
+                }
+            }
+
+            if( forwardRef && finalMatch && forwardRef.metadata !== finalMatch.metadata )
+            {
+                activeCors = this.resolveEndpointCors( forwardRef.metadata );
+                activeSecurity = this.resolveEndpointSecurity( forwardRef.metadata );
             }
 
             // RFC 9110: an OPTIONS response should advertise Allow.
@@ -1965,7 +2312,7 @@ export class Server extends EventEmitter
                 }), null );
             }
 
-            this.activeRequests--;
+            this.decrementActiveRequests();
 
             return response;
         }

@@ -28,8 +28,13 @@ export default tseslint.config(
                     'VariableDeclarator > ObjectExpression',
                     'PropertyDefinition > ArrayExpression',
                     'PropertyDefinition > ObjectExpression',
+                    'Property > ArrayExpression',
+                    'Property > ObjectExpression',
                     'AssignmentExpression > ArrayExpression',
-                    'AssignmentExpression > ObjectExpression'
+                    'AssignmentExpression > ObjectExpression',
+                    'VariableDeclarator > TSAsExpression > ArrayExpression',
+                    'VariableDeclarator > TSAsExpression > ObjectExpression',
+                    'TSTypeAnnotation > TSTypeLiteral'
                 ]
             }],
             'indent': 'off', 

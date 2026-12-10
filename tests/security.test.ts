@@ -236,7 +236,7 @@ describe( 'Security Helper & Integration Tests', () =>
             // Assert
             expect( asTrue['Permissions-Policy']).toBe( 'camera=(), microphone=(), geolocation=()' );
             expect( asString['Permissions-Policy']).toBe( 'fullscreen=(self)' );
-            expect( asObject['Permissions-Policy']).toBe( "camera=(), geolocation=('self'), microphone=(*)" );
+            expect( asObject['Permissions-Policy']).toBe( 'camera=(), geolocation=(self), microphone=(*)' );
             expect( off['Permissions-Policy']).toBeUndefined();
         });
     });

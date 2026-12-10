@@ -1,6 +1,5 @@
-import { createWriteStream, type WriteStream } from 'node:fs';
+import { constants as fsConstants, createWriteStream, lstatSync, openSync, type WriteStream } from 'node:fs';
 import { unlink } from 'node:fs/promises';
-import { once } from 'node:events';
 import { MultiBuffer } from './multibuffer.js';
 import
 {
@@ -157,9 +156,57 @@ export class UploadedFile
             throw new Error( 'Cannot save UploadedFile after part has ended' );
         }
 
+        const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+        let stream: WriteStream;
+
+        if( noFollow )
+        {
+            const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | noFollow;
+
+            try
+            {
+                const fd = openSync( path, flags, 0o666 );
+                stream = createWriteStream( path, { fd, autoClose : true });
+            }
+            catch( err: any )
+            {
+                if( err?.code === 'ELOOP' || err?.code === 'EMLINK' )
+                {
+                    throw Object.assign(
+                        new Error( 'Upload target must not be a symbolic link' ),
+                        { status : 400, code : err.code }
+                    );
+                }
+
+                stream = createWriteStream( path );
+            }
+        }
+        else
+        {
+            try
+            {
+                if( lstatSync( path ).isSymbolicLink())
+                {
+                    throw Object.assign(
+                        new Error( 'Upload target must not be a symbolic link' ),
+                        { status : 400, code : 'ELOOP' }
+                    );
+                }
+            }
+            catch( err: any )
+            {
+                if( err?.code === 'ELOOP' )
+                {
+                    throw err;
+                }
+            }
+
+            stream = createWriteStream( path );
+        }
+
         this.path = path;
         this.fileMode = 'disk';
-        this.writeStream = createWriteStream( path );
+        this.writeStream = stream;
         // Bun (and Node under race) can emit async open/write errors after destroy+unlink;
         // swallow here so they don't become uncaughtExceptions.
         this.writeStream.on( 'error', ( err ) =>
@@ -205,9 +252,63 @@ export class UploadedFile
 
         if( this.fileMode === 'disk' && this.writeStream )
         {
-            if( this.writeStream.write( chunk )){ return }
+            const stream = this.writeStream;
 
-            return once( this.writeStream, 'drain' ).then(() => undefined );
+            if( stream.write( chunk )){ return }
+
+            return new Promise<void>(( resolve, reject ) =>
+            {
+                if( this.error )
+                {
+                    reject( this.error );
+
+                    return;
+                }
+
+                if( stream.destroyed || stream.writableEnded || ( stream as { closed? : boolean }).closed )
+                {
+                    resolve();
+
+                    return;
+                }
+
+                const cleanup = () =>
+                {
+                    stream.off( 'drain', onDrain );
+                    stream.off( 'error', onError );
+                    stream.off( 'close', onClose );
+                };
+
+                const onDrain = () =>
+                {
+                    cleanup();
+                    resolve();
+                };
+
+                const onError = ( err: Error ) =>
+                {
+                    cleanup();
+                    reject( err );
+                };
+
+                const onClose = () =>
+                {
+                    cleanup();
+
+                    if( this.error )
+                    {
+                        reject( this.error );
+                    }
+                    else
+                    {
+                        resolve();
+                    }
+                };
+
+                stream.once( 'drain', onDrain );
+                stream.once( 'error', onError );
+                stream.once( 'close', onClose );
+            });
         }
 
         this.chunks.push( chunk );
@@ -235,16 +336,96 @@ export class UploadedFile
 
         if( this.writeStream )
         {
+            if( this.error )
+            {
+                finishWaiters();
+
+                return Promise.reject( this.error );
+            }
+
             const stream = this.writeStream;
 
             return new Promise<void>(( resolve, reject ) =>
             {
-                stream.end(() =>
+                if( this.error )
                 {
                     finishWaiters();
-                    resolve();
+                    reject( this.error );
+
+                    return;
+                }
+
+                if( stream.destroyed || ( stream as { closed? : boolean }).closed )
+                {
+                    finishWaiters();
+
+                    if( this.error )
+                    {
+                        reject( this.error );
+                    }
+                    else
+                    {
+                        resolve();
+                    }
+
+                    return;
+                }
+
+                let settled = false;
+
+                const cleanup = () =>
+                {
+                    stream.off( 'error', onError );
+                    stream.off( 'close', onClose );
+                };
+
+                const onError = ( err: Error ) =>
+                {
+                    if( settled ){ return }
+
+                    settled = true;
+                    cleanup();
+                    finishWaiters();
+                    reject( err );
+                };
+
+                const onClose = () =>
+                {
+                    if( settled ){ return }
+
+                    settled = true;
+                    cleanup();
+                    finishWaiters();
+
+                    if( this.error )
+                    {
+                        reject( this.error );
+                    }
+                    else
+                    {
+                        resolve();
+                    }
+                };
+
+                stream.once( 'error', onError );
+                stream.once( 'close', onClose );
+                stream.end(() =>
+                {
+                    if( settled ){ return }
+
+                    settled = true;
+                    cleanup();
+                    finishWaiters();
+
+                    if( this.error )
+                    {
+                        reject( this.error );
+                    }
+                    else
+                    {
+                        resolve();
+                    }
                 });
-                stream.on( 'error', reject );
             });
         }
 
@@ -602,6 +783,8 @@ export class MultipartParser
     private pending         : Promise<void> = Promise.resolve();
     private finished = false;
     private hit             : BoundaryHit = { start : -1 };
+    /** Cursor offset so incremental boundary/header scans stay O(n) across small chunks. */
+    private scanOffset = 0;
     /** When set, current part body is a nested multipart to re-parse. */
     private nestedBoundary? : string;
 
@@ -673,12 +856,35 @@ export class MultipartParser
 
             if( this.step === Step.PREAMBLE )
             {
-                const boundary = this.findBoundary( false );
+                const boundary = this.findBoundary( false, this.scanOffset );
 
-                if( !boundary ){ break }
+                if( !boundary )
+                {
+                    const maxField = this.options.maxFieldSize;
+
+                    if( maxField !== undefined )
+                    {
+                        const safePreambleBytes = Math.max( 0, this.buffer.length - ( this.boundary.length + DASH_DASH.length ));
+
+                        if( safePreambleBytes > maxField )
+                        {
+                            throw Object.assign( new Error( 'Multipart preamble too large' ), { status : 413 });
+                        }
+                    }
+
+                    this.scanOffset = Math.max( this.scanOffset, this.buffer.length - ( this.boundary.length + DASH_DASH.length ));
+
+                    break;
+                }
+
+                if( this.options.maxFieldSize !== undefined && boundary.start > this.options.maxFieldSize )
+                {
+                    throw Object.assign( new Error( 'Multipart preamble too large' ), { status : 413 });
+                }
 
                 this.buffer.splice( 0, boundary.start + boundary.length! );
                 this.boundary = Buffer.concat([ CRLF, this.boundary ]);
+                this.scanOffset = 0;
                 this.step = Step.PART_HEADER;
 
                 continue;
@@ -686,7 +892,7 @@ export class MultipartParser
 
             if( this.step === Step.PART_HEADER )
             {
-                const caret = this.buffer.indexOf( CRLF_CRLF );
+                const caret = this.buffer.indexOf( CRLF_CRLF, this.scanOffset );
 
                 if( caret === -1 )
                 {
@@ -694,6 +900,8 @@ export class MultipartParser
                     {
                         throw Object.assign( new Error( 'Multipart part header too large' ), { status : 431 });
                     }
+
+                    this.scanOffset = Math.max( this.scanOffset, this.buffer.length - CRLF_CRLF.length + 1 );
 
                     break;
                 }
@@ -705,6 +913,7 @@ export class MultipartParser
 
                 const headerRaw = this.buffer.spliceConcat( 0, caret + CRLF_CRLF.length ).toString( 'utf8' );
                 this.headers = parseHeaders( headerRaw );
+                this.scanOffset = 0;
                 this.step = Step.PART_BODY;
 
                 const disposition = parseContentDisposition( this.headers['content-disposition']);
@@ -817,6 +1026,7 @@ export class MultipartParser
 
                     this.parts.push({ name : file.field, value : file });
                     this.file = undefined;
+                    this.scanOffset = 0;
                     this.step = boundary.last ? Step.DONE : Step.PART_HEADER;
 
                     continue;
@@ -825,16 +1035,39 @@ export class MultipartParser
                 // Nested multipart/* body (buffered, then re-parsed with namePrefix).
                 if( this.nestedBoundary )
                 {
-                    const boundary = this.findBoundary( false );
+                    const boundary = this.findBoundary( false, this.scanOffset );
+                    const maxField = this.options.maxFieldSize;
 
-                    if( !boundary ){ break }
+                    if( !boundary )
+                    {
+                        if( maxField !== undefined )
+                        {
+                            const safeBytes = this.fieldSize + Math.max( 0, this.buffer.length - ( this.boundary.length + DASH_DASH.length ));
+
+                            if( safeBytes > maxField )
+                            {
+                                throw Object.assign( new Error( 'Field value too large' ), { status : 413 });
+                            }
+                        }
+
+                        this.scanOffset = Math.max( this.scanOffset, this.buffer.length - ( this.boundary.length + DASH_DASH.length ));
+
+                        break;
+                    }
 
                     const partBuffers = this.buffer.splice( 0, boundary.start );
 
                     for( let i = 0; i < partBuffers.length; i++ )
                     {
-                        this.fieldChunks.push( partBuffers[i]);
-                        this.fieldSize += partBuffers[i].length;
+                        const buf = partBuffers[i];
+                        this.fieldSize += buf.length;
+
+                        if( maxField !== undefined && this.fieldSize > maxField )
+                        {
+                            throw Object.assign( new Error( 'Field value too large' ), { status : 413 });
+                        }
+
+                        this.fieldChunks.push( buf );
                     }
 
                     const valueBuf = this.fieldChunks.length === 1
@@ -847,17 +1080,33 @@ export class MultipartParser
                     this.nestedBoundary = undefined;
 
                     this.buffer.splice( 0, boundary.length! );
+                    this.scanOffset = 0;
                     this.step = boundary.last ? Step.DONE : Step.PART_HEADER;
 
                     continue;
                 }
 
-                const boundary = this.findBoundary( false );
+                const boundary = this.findBoundary( false, this.scanOffset );
+                const maxField = this.options.maxFieldSize;
 
-                if( !boundary ){ break }
+                if( !boundary )
+                {
+                    if( maxField !== undefined )
+                    {
+                        const safeBytes = this.fieldSize + Math.max( 0, this.buffer.length - ( this.boundary.length + DASH_DASH.length ));
+
+                        if( safeBytes > maxField )
+                        {
+                            throw Object.assign( new Error( 'Field value too large' ), { status : 413 });
+                        }
+                    }
+
+                    this.scanOffset = Math.max( this.scanOffset, this.buffer.length - ( this.boundary.length + DASH_DASH.length ));
+
+                    break;
+                }
 
                 const partBuffers = this.buffer.splice( 0, boundary.start );
-                const maxField = this.options.maxFieldSize;
 
                 for( let i = 0; i < partBuffers.length; i++ )
                 {
@@ -887,6 +1136,7 @@ export class MultipartParser
                 }
 
                 this.buffer.splice( 0, boundary.length! );
+                this.scanOffset = 0;
                 this.step = boundary.last ? Step.DONE : Step.PART_HEADER;
 
                 continue;
@@ -976,42 +1226,51 @@ export class MultipartParser
             maxTotalSize : undefined
         });
 
-        nested.append( body );
-        const result = await nested.finish();
-
-        for( let i = 0; i < result.parts.length; i++ )
+        try
         {
-            const part = result.parts[i];
+            nested.append( body );
+            const result = await nested.finish();
 
-            if( typeof part.value === 'string' )
+            for( let i = 0; i < result.parts.length; i++ )
             {
-                this.fieldCount++;
+                const part = result.parts[i];
 
-                if( this.options.maxFields !== undefined && this.fieldCount > this.options.maxFields )
+                if( typeof part.value === 'string' )
                 {
-                    throw Object.assign( new Error( 'Too many fields' ), { status : 413 });
+                    this.fieldCount++;
+
+                    if( this.options.maxFields !== undefined && this.fieldCount > this.options.maxFields )
+                    {
+                        throw Object.assign( new Error( 'Too many fields' ), { status : 413 });
+                    }
+
+                    this.assignField( part.name, part.value );
                 }
-
-                this.assignField( part.name, part.value );
-            }
-            else
-            {
-                this.files.push( part.value );
-                this.fileCount++;
-
-                if( this.options.maxFiles !== undefined && this.fileCount > this.options.maxFiles )
+                else
                 {
-                    throw Object.assign( new Error( 'Too many files' ), { status : 413 });
-                }
+                    this.files.push( part.value );
+                    this.fileCount++;
 
-                this.parts.push( part );
+                    if( this.options.maxFiles !== undefined && this.fileCount > this.options.maxFiles )
+                    {
+                        throw Object.assign( new Error( 'Too many files' ), { status : 413 });
+                    }
+
+                    this.parts.push( part );
+                }
             }
+        }
+        catch( err )
+        {
+            await cleanupUploadedFiles( nested.result.files );
+
+            throw err;
         }
     }
 
-    private findBoundary( partial: boolean ): BoundaryHit | undefined
+    private findBoundary( partial: boolean, startOffset = 0 ): BoundaryHit | undefined
     {
-        let boundaryStart = -1;
+        let boundaryStart = startOffset - 1;
         const hit = this.hit;
 
         do

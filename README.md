@@ -53,13 +53,13 @@ npm install @webergency-utils/server
 npm install -D typescript
 ```
 
-**Runtime dependency:** `@webergency-utils/typechecker` (validators; pulled in automatically).  
-**Peer dependency:** `typescript` `^5 || ^6` (compiler API for the AOT transformer / CLI).  
+**Runtime dependency:** `@webergency-utils/typechecker` (`^0.12.0`; validators, parsers, and serializers — pulled in automatically).  
+**Peer dependency:** `typescript` `^5 || ^6` (optional at runtime; required for the AOT transformer / CLI).  
 **Engines:** Node.js `>=22` (Bun and Deno are also supported via native adapters).
 
 ### AOT compile (required)
 
-Decorators are compile-time markers. The transformer writes `Symbol.for(...)` metadata and inlined validators onto each class in the emitted JS — there is no sidecar manifest and no process-global metadata store. Validators come from `import * as __tcRuntime from '@webergency-utils/typechecker/runtime'`.
+Decorators are compile-time markers. The transformer writes `Symbol.for(...)` metadata and inlined validators onto each class in the emitted JS — there is no sidecar manifest and no process-global metadata store. Validators import targeted tree-shakeable subpaths from `@webergency-utils/typechecker/runtime/*` (`typechecker@0.12.0+`).
 
 Compile with the package CLI (drop-in `tsc` wrapper). It always runs `@webergency-utils/typechecker/transformer` so `assert<T>()` is rewritten, then the server AOT plugin (and any other tsconfig `transform` plugins):
 
@@ -111,7 +111,7 @@ Entry points:
 4. **Pipeline** — Match route → security checks → middlewares → guards → interceptors → handler → response merge (`ServerResponse` headers/status).
 5. **Routing** — Exact paths resolve through a per-method map with no regex. Pattern routes are bucketed per method and tried most-specific first, so `/users/me` beats `/users/:id` and `/files/:name` beats `/files/*rest` no matter what order they were registered in. Registration order only breaks ties between equally specific patterns, and a pattern that can never be reached (e.g. a second `/u/:key` after `/u/:id`) is warned about at bootstrap. A request whose path matches only under other verbs gets **405** with `Allow`; an unknown path is still 404. A WebSocket upgrade to a non-WS path stays 404, since WS is a transport rather than an advertised method. **SEO / Internal:** `@Seo` endpoints form a high-priority group tried before public routes; they return `{ method, path, query?, body? }` or void (fallthrough). `@Internal` paths are forward-only (direct HTTP → 404). `ServerResponse.forward` / SEO returns re-dispatch on public ∪ internal (SEO skipped; nested hops allowed, cycles rejected). See `docs/adr/0008-seo-internal-dispatch.md`.
 6. **OPTIONS** — Genuine CORS preflight is answered by the framework before guards, using the target route's own `@Cors` config. A plain `OPTIONS` request routes normally to `@Options` / `@All`, or gets `204` + `Allow`. Asterisk-form `OPTIONS *` reports server-wide `Allow` without routing.
-7. **Body `from` modes** — `parse` is **wire text only**. JSON / `application/*+json` → `parser` (`from: 'json'`) on the raw body string. urlencoded → `parserQuery` (`from: 'query'`) on the raw form string. Whole `@Query()` → raw URL search (no `?`). Named `@Query` / `@Param` / `@Header` / `@Cookie` scalars → `from: 'string'`. `@Headers` / `@Cookies` / multipart / named query arrays → **assert** with `from: 'query'`. `text/plain` is the raw string (charset-aware). Missing Content-Type: sniff JSON then form-like urlencoded; other types → **415**. Optional `reviver` (Server / Module / `@Reviver`) is passed into `parse` for JSON and query; untyped JSON / urlencoded apply it too.
+7. **Body `from` modes** — `parse` is **wire text only**. JSON / `application/*+json` → `parser` (`from: 'json'`) on the raw body string. urlencoded → `parserQuery` (`from: 'query'`) on the raw form string. Whole `@Query()` → raw URL search (no `?`). Named `@Query` / `@Param` / `@Header` / `@Cookie` scalars → `from: 'string'`. Typed `@Headers` → `from: 'headers'` (case-insensitive lookup, `'strip'` default). `@Cookies` / multipart / named query arrays → `from: 'query'`. `text/plain` is the raw string (charset-aware). Missing Content-Type: sniff JSON then form-like urlencoded; other types → **415**. Optional `reviver` (Server / Module / `@Reviver`) is passed into `parse` for JSON and query; untyped JSON / urlencoded apply it too.
 8. **TLS** — Basic `cert`/`key` uses the native adapter on Bun/Deno. `requestCert` / `sniCallback` (mTLS / SNI) use Node `https` on all runtimes so `@Peer` works.
 9. **Request ID** — Every request accepts or generates `X-Request-Id`, exposes it on `RequestContext` / `LogContext`, and echoes it on the response.
 10. **Health** — Optional `health` probes answer before routing: liveness while the process can answer, readiness only when bootstrapped, listening, and not shutting down. OpenTelemetry is left to consumer interceptors / `Server` events — see `docs/adr/0005-observability.md`.
@@ -143,7 +143,7 @@ Orchestrates routing, adapters, security, and lifecycle.
 
 | Option | Type | Description |
 | --- | --- | --- |
-| `port` | `number` | Listen port |
+| `port` | `number` | Listen port (use `0` for an ephemeral OS-assigned port) |
 | `host?` | `string \| string[]` | Listen host(s) |
 | `controllers?` | `any[]` | Controller classes to register (must have AOT Symbol meta) |
 | `providers?` | `any[]` | Flat providers when not using `module` |
@@ -152,25 +152,27 @@ Orchestrates routing, adapters, security, and lifecycle.
 | `cors?` | `CorsOptions` | Global CORS |
 | `security?` | `SecurityOptions \| boolean` | Global security / headers. `maxBodySize` defaults to `1mb`; set `0` (or `security: false`) for no cap |
 | `files?` | `FileOptions` | Global multipart / upload defaults (merged under `Module.files` and `@File`) |
-| `responseMode?` | `'strict' \| 'relaxed' \| 'strip'` | Default response validation mode |
+| `responseMode?` | `'strict' \| 'relaxed' \| 'strip'` | Default response validation mode (default `'strip'`) |
+| `validationErrorFormat?` | `'default' \| 'flat' \| 'zod' \| 'standard'` | Structured validation error format for 400 responses via `@webergency-utils/typechecker` (`'default'`, `'flat'`, `'zod'`, or `'standard'`) |
 | `tls?` | `TlsOptions` | TLS / mTLS |
 | `headersTimeout?` | `number` | Node only: time to receive complete headers (default `60000`) |
 | `requestTimeout?` | `number` | Node only: time for the entire request (default `300000`) |
 | `keepAliveTimeout?` | `number` | Node only: idle keep-alive socket timeout (default `5000`) |
 | `health?` | `boolean \| { path?, readyPath? }` | Optional `GET /health` (live) and `GET /ready` (ready) probes |
-| `trustProxy?` | `boolean \| TrustProxy` | Peer CIDR allowlist (or `true` to trust all hops) for XFF; omit/`false`/`[]` = never trust. Use `TRUST_PROXY_LOOPBACK` for local loopback peers. |
+| `trustProxy?` | `boolean \| TrustProxy` | Peer CIDR allowlist for `X-Forwarded-For`; `true` trusts **loopback peers only** (alias for `TRUST_PROXY_LOOPBACK`, never all hops); omit/`false`/`[]` = never trust XFF. |
 | `reviver?` | `Reviver \| null` | JSON.parse-style reviver for typed JSON / query `parse` and untyped JSON / urlencoded bodies. Overridden by Module.reviver and `@Reviver`. `null` opts out. |
-| `exposeErrors?` | `boolean` | Include raw 5xx error messages in client JSON responses (default `false` — masks with `'Internal Server Error'`) |
+| `exposeErrors?` | `boolean` | Include raw 5xx error messages in client JSON responses (default `false` — masks with `'Internal server error'`) |
 | `logger?` / `logs?` | `Logger` / `boolean` | Logging |
 | `shutdownTimeout?` | `number` | Graceful shutdown wait |
 | `signals?` | `boolean` | Register `SIGTERM` / `SIGINT` listeners for graceful shutdown (default `true`) |
 
-**Methods:** `start()`, `shutdown()`, `ensureReady()`, `on` / `off` for `start` | `beforeShutdown` | `shutdown` | `request` | `error`.  
-**Property:** `registry` — the owning `ApplicationRegistry`.
+**Methods:** `start()`, `shutdown()`, `ensureReady()`, `address()` (returns `ServerAddress | null` — `{ address, family, port }` while listening, or `null` when stopped), `on` / `off` for `start` | `beforeShutdown` | `shutdown` | `request` | `error`.  
+**Properties:** `registry` — the owning `ApplicationRegistry`; `port` — bound listen port (`number | undefined`, populated after `start()`, useful with ephemeral `port: 0`).
 
 ```typescript
-const server = new Server({ port: 3000, controllers: [UserController] });
+const server = new Server({ port: 0, controllers: [UserController] });
 await server.start();
+const bound = server.address(); // { address, family, port } | null; server.port === bound?.port
 await server.shutdown();
 ```
 
@@ -184,7 +186,7 @@ await server.shutdown();
 
 `security: true` (or any object) emits `X-Frame-Options`, `X-Content-Type-Options`, `Strict-Transport-Security`, `X-Download-Options`, `X-Permitted-Cross-Domain-Policies`, `Referrer-Policy`, and `X-XSS-Protection: 0`. Off unless configured: `csp`, `coep`, `coop`, `corp`, `permissionsPolicy`.
 
-* `permissionsPolicy` — `true` sends `camera=(), microphone=(), geolocation=()`; a string is used verbatim; an object maps features to allowlists, e.g. `{ camera: [], geolocation: ["'self'"] }` → `camera=(), geolocation=('self')`.
+* `permissionsPolicy` — `true` sends `camera=(), microphone=(), geolocation=()`; a string is used verbatim; an object maps features to allowlists, e.g. `{ camera: [], geolocation: ['self'] }` → `camera=(), geolocation=(self)` (RFC 8941; `"'self'"` is normalized to `self`).
 * `referrerPolicy` and `permittedCrossDomainPolicies` accept only their RFC-defined tokens. An unrecognized value is dropped rather than emitted as a malformed header.
 * `rateLimit` — `{ max, window?, strategy? }`. `window` accepts `'30s'` / `'5m'` / `'1h'` or milliseconds (default `1m`). `strategy: 'fixed'` (default) allows up to 2x `max` across a window boundary; `'sliding'` weights the previous window to smooth that. A rejection returns 429 with `Retry-After`. The limiter is in-memory and per-process — not distributed — and tracks at most 10 000 `method:path:ip` keys, evicting least-recently-used ones beyond that.
 
@@ -230,14 +232,14 @@ await client.emit('logs.notify', 'booted');
 await ms.shutdown();
 ```
 
-**Constructor:** `new Microservice(adapter, options?)` — `options` mirrors flat/`module` bootstrap fields on `ServerOptions` (including `exposeErrors`, `responseMode`, `reviver`, `shutdownTimeout`, `signals`). `new TcpMessageAdapter(port, host?, options?)` binds to loopback (`['127.0.0.1', '::1']`) by default and applies per-socket concurrency backpressure (`maxConcurrentPerSocket`, default `64`).  
+**Constructor:** `new Microservice(adapter, options?)` — `options` (`MicroserviceOptions`) accepts `module`, `controllers`, `providers`, `guards`, `interceptors`, `responseMode`, and `exposeErrors`. `new TcpMessageAdapter(portOrOptions, host?, options?)` accepts either `(port, host?, options?)` or a `TcpMessageAdapterOptions` object (`{ port, host?, exposeErrors?, maxConcurrentPerSocket?, ... }`), binds to loopback (`['127.0.0.1', '::1']`) by default, and applies per-socket concurrency backpressure (`maxConcurrentPerSocket`, default `128`).  
 **Property:** `registry`. **Methods:** `ensureReady()`, `start()`, `shutdown()` (stops accepting new sockets, drains in-flight RPC requests + pending replies, closes the adapter, and destroys providers).  
 **Client:** `new TcpClient({ port, host?, timeoutMs? })` — `connect()`, `send(pattern, payload?, timeoutMs?)`, `emit(pattern, payload?)`, `close()`. Both adapter and client enforce a `1 MiB` NDJSON frame cap (`TCP_MAX_LINE_BYTES`).  
 `MicroserviceNoReply` — sentinel returned for `@EventPattern` so adapters never write a reply envelope.
 
 ### Route decorators
 
-* `@Controller(prefixOrOptions?)` — Base path / controller options.
+* `@Controller(prefixOrOptions?)` — Base path / controller options. Supports `@Controller('/api')`, `@Controller({ path: '/api', scope: Scope.REQUEST })`, and bare `@Controller`; controller and route paths are automatically slash-normalized when joined.
 * `@Get` / `@Post` / `@Put` / `@Delete` / `@Patch` / `@Head` / `@All` — HTTP verbs (`path` default `''`).
 * `@Options(path?)` — Non-preflight `OPTIONS` only. A genuine CORS preflight (both `Origin` and `Access-Control-Request-Method` present) is always answered by the framework **before guards run**, so it never reaches your handler — browsers omit credentials on preflight, and dispatching it into a `@Protect`ed route would reject it and break CORS. When no `@Options` route matches, the framework answers `204` with `Allow`.
 * `@Ws(path?, options?)` — WebSocket channel (`WsOptions`: `maxPayload?`, `pingInterval?`, `pingTimeout?`). On Node the frame reader enforces RFC 6455: unmasked client frames, non-zero RSV bits, unknown opcodes, oversized or fragmented control frames, bad close codes, and invalid UTF-8 all close the connection. Fragmented messages are reassembled, and `maxPayload` applies to the assembled message.
@@ -271,13 +273,13 @@ await ms.shutdown();
 
 **With arguments:**
 
-* `@Body(mode?)` — Parsed body. Modes: `strict` | `strip` | `relaxed`. JSON → `parser` (`from: 'json'`); `text/plain` → string; urlencoded → `parserQuery` (`from: 'query'`); **`multipart/form-data` → bag + AOT validator (`from: 'query'`)** so DTOs like `{ title: string; documents: UploadedFile[] }` coerce strings and keep file instances. Missing CT sniffs JSON then form; unsupported CT → **415**; bad JSON → **400**.
-* `@Payload(fieldOrMode?, mode?)` — RPC payload (whole payload, or a single named property when `field` is passed, with `strict` | `strip` | `relaxed` mode). Also usable without parentheses (`@Payload`).
+* `@Body(mode?)` — Parsed body. Modes: `'strict' | 'strip'` (default `'strip'` for AOT JSON and urlencoded; `'strict'` for multipart and forwarded `@Body()`). JSON → `parser` (`from: 'json'`); `text/plain` → string; urlencoded → `parserQuery` (`from: 'query'`); **`multipart/form-data` → bag + AOT validator (`from: 'query'`)** so DTOs like `{ title: string; documents: UploadedFile[] }` coerce strings and keep file instances. Missing CT sniffs JSON then form; unsupported CT → **415**; bad JSON → **400**.
+* `@Payload(fieldOrMode?, mode?)` — RPC payload (whole payload, or a single named property when `field` is passed, with `'strict' | 'strip'` mode; default `'strict'`). Passing `'strip'` or `'strict'` as the first argument sets the validation mode directly. Also usable without parentheses (`@Payload`).
 * `@BodyHash(hasher, options?)` — Injects calculated cryptographic hash or HMAC of the raw request body. `hasher` is an algorithm name (e.g. `'sha256'`) or a hasher class/factory/instance implementing `{ update, digest }`. Options: `{ encoding?: BinaryToTextEncoding | 'buffer', key?: string | Buffer, length?: number }`. Defaults to `'base64url'` encoding. Providing `key` computes an HMAC (`createHmac`; an empty or `undefined` `key` is rejected). Providing `length` sets `outputLength` for variable-length/XOF algorithms (`shake256`, `blake2b`).
 * `@File` / `@Files` — Streaming multipart uploads. Class/method `@File({ dest, maxFileSize, maxFiles, maxFieldSize, maxFields, maxTotalSize, onFile, fields })` configures handling (merged `ServerOptions.files` → `Module.files` → controller → endpoint; default caps: `32` files, `128` fields, `10mb` per file, `1mb` per field). Parameter `@File('field')` injects `UploadedFile`; `@Files()` injects all files. Prefer `dest` for temp/disk paths, or `onFile` for custom sinks (e.g. S3). For the full form bag use `@Body()` with multipart Content-Type.
-* `@Query(name?, mode?)` — No name + typed: raw URL search text → `parse` `from: 'query'`. No name + untyped: `req.query` bag. Named scalar → `from: 'string'`. Named array/object → assert `from: 'query'`.
+* `@Query(name?, mode?)` — Modes: `'strict' | 'strip'` (default `'strip'`). No name + typed: raw URL search text → `parse` `from: 'query'`. No name + untyped: `req.query` bag. Named scalar → `from: 'string'`. Named array/object → assert `from: 'query'`.
 * `@Param(name)` / `@Header(name)` / `@Cookie(name)` — Path / header / cookie scalar (`from: 'string'`).
-* `@Headers` / `@Cookies` — Whole string maps, AOT-**asserted** against the parameter type (`from: 'query'`). `parse` is not used (not wire text).
+* `@Headers` / `@Cookies` — Whole string maps, AOT-validated against the parameter type with default mode `'strip'` (`@Headers` uses `from: 'headers'`; `@Cookies` uses `from: 'query'`).
 * `@ConnectedSocket()` — WebSocket instance for `@Ws`.
 
 `@Request` injects **`ServerRequest`** (sealed; not Fetch). Convenience fields mirror `@Ip` / `@Peer` / …; `req.signal` exposes an `AbortSignal` triggered on client disconnect or `security.timeout`. Buffered body helpers honor `maxBodySize`, and `req.stream(maxBytes?)` returns the raw `ReadableStream<Uint8Array>` with passive byte-limit cutoff (`413`), defaulting to the route’s resolved `maxBodySize` (or `@File` `maxTotalSize`; pass `0` or `false` to opt out). Streaming uploads: `req.multipart()` / `req.upload(name)` / `req.uploads()` / `req.payload()`.
@@ -293,7 +295,7 @@ download() {
 }
 
 @Get('/file-owned')
-owned(@Response() res: ServerResponse) {
+owned(@Response res: ServerResponse) {
   return res
     .header('Content-Type', 'application/pdf')
     .stream(createReadStream('/path/to/doc.pdf'));
@@ -320,7 +322,7 @@ export class WebhookController {
     @Header('stripe-signature') signature: string,
     @BodyHash('sha256', { key: process.env.STRIPE_SECRET, encoding: 'hex' }) expectedHmac: string
   ) {
-    if (!verifyBodyHash(expectedHmac, signature, 'hex')) {
+    if (!verifyBodyHash(expectedHmac, signature)) {
       throw new UnauthorizedError('Invalid webhook signature');
     }
     return { success: true };
@@ -366,16 +368,23 @@ SEO handlers are matched before public routes and may only return a rewrite desc
 
 `@Ip` uses `trustProxy` + TCP peer / `X-Forwarded-For` (see `ServerOptions.trustProxy`).
 
-### Validation modes
+### Validation modes & `typechecker@0.12.0`
 
-* **`strict` (default)** — Reject undeclared properties.
-* **`strip`** — Remove undeclared properties.
-* **`relaxed`** — Validate known fields; allow extras.
+* **`strip`** — Remove undeclared properties (**default** for AOT JSON / urlencoded `@Body`, `@Query`, `@Headers`, `@Cookies`, and responses).
+* **`strict`** — Reject undeclared properties (**default** for multipart `@Body()`, forwarded `@Body()`, and RPC `@Payload()`).
+* **`relaxed`** — Validate known fields; allow extras (available on `responseMode` / `@ResponseMode`).
 
 Coercion via `from`:
 
 * JSON body: revive Date / RegExp / bigint / Set / Map shapes; no `"30"` → `30`.
-* Query / Param / Cookie / Header / Headers / Cookies / urlencoded: string coercion and single→array wrapping when needed.
+* Headers (`from: 'headers'`): case-insensitive header lookup and comma/array coercion.
+* Query / Param / Cookie / Header / Cookies / urlencoded (`from: 'query'` / `'string'`): string coercion and single→array wrapping when needed.
+
+Additional `@webergency-utils/typechecker@0.12.0` features:
+
+* **Async validation (`validateAsync` / `parseAsync`)** — DTOs using async custom constraints are automatically validated asynchronously while synchronous DTOs stay on the zero-overhead sync path.
+* **Custom formats (`registerFormat`)** — Re-exported from `@webergency-utils/server` so apps can register custom string format validators before starting the server.
+* **Validation error formatting (`ServerOptions.validationErrorFormat`)** — Opt into `'default'`, `'flat'`, `'zod'`, or `'standard'` (Standard Schema v1) structured 400 error payloads.
 
 ### Types & helpers
 
@@ -393,12 +402,13 @@ Coercion via `from`:
 * Path helpers: `pathCompiler`, `pathMatcher`, `pathToRE`, …
 * IP helpers: `resolveClientIp`, `normalizeIp`, `ipInCidr`, `compileTrustProxy`, `TRUST_PROXY_LOOPBACK`, `TrustProxy`
 * Peer helpers: `normalizePeerCert`, `needsNodeTlsCompat`, `tlsMaterialToString`
-* Error & redaction helpers: `clientErrorBody`, `errorLogFields`, `redactSecrets`, `REDACTED`, `SECRET_KEYS` (5xx client bodies return generic `'Internal Server Error'` unless `exposeErrors: true`, while structured logs redact secret keys)
+* Validation format registration: `registerFormat` (re-exported from `@webergency-utils/typechecker/runtime/formats`)
+* Error & redaction helpers: `clientErrorBody`, `errorLogFields`, `redactSecrets`, `REDACTED`, `SECRET_KEYS` (5xx client bodies return generic `'Internal server error'` unless `exposeErrors: true`, while structured logs redact secret keys)
 
 ### Errors
 
-`ServerError` (with `.status`), `HTTPServerError`, `BadRequestError` (400), `ParseError` (400), `UnauthorizedError` (401), `ForbiddenError` (403), `NotFoundError` (404), `ConflictError` (409), `PreconditionFailedError` (412), `RateLimitError` (429), `InternalServerError` (500), `ServiceUnavailableError` (503).  
-`httpStatusFromError(err)` maps thrown values to an HTTP status for the fetch pipeline.
+`ServerError` (with `.status`), `HTTPServerError`, `BadRequestError` (400), `UnauthorizedError` (401), `ForbiddenError` (403), `NotFoundError` (404), `ConflictError` (409), `PreconditionFailedError` (412), `RateLimitError` (429), `InternalServerError` (500), `ServiceUnavailableError` (503).  
+`httpStatusFromError(err)` maps thrown values — including `ParseError` from `@webergency-utils/typechecker/runtime/parse` (→ `400`) — to an HTTP status for the fetch pipeline.
 
 ### Multi-runtime & mTLS
 

@@ -390,7 +390,7 @@ describe( 'Security Audit Fixes (S1–S13)', () =>
             vi.spyOn( RequestProcessor, 'runWs' ).mockImplementation(() => {});
 
             const upgReq = new Request( 'http://localhost/ws', {
-                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==' }
+                headers : { 'sec-websocket-key' : 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version' : '13' }
             }) as Request & { nodeSocket : unknown, nodeHead : Buffer };
             upgReq.nodeSocket = mockWsSocket;
             upgReq.nodeHead = Buffer.alloc( 0 );
@@ -666,14 +666,16 @@ describe( 'Security Audit Fixes (S1–S13)', () =>
             // Act
             const rejected = await server.fetch( new Request( 'http://localhost/ws/chat', {
                 headers : {
-                    Upgrade : 'websocket',
-                    Origin  : 'https://evil.example.com'
+                    Upgrade    : 'websocket',
+                    Connection : 'Upgrade',
+                    Origin     : 'https://evil.example.com'
                 }
             }));
             const allowed = await server.fetch( new Request( 'http://localhost/ws/chat', {
                 headers : {
-                    Upgrade : 'websocket',
-                    Origin  : 'https://app.example.com'
+                    Upgrade    : 'websocket',
+                    Connection : 'Upgrade',
+                    Origin     : 'https://app.example.com'
                 }
             }));
 

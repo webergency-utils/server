@@ -5,6 +5,8 @@ import { NodeTlsCompat } from './node-tls-compat.js';
 import { WsHeartbeat, WsHeartbeatOptions } from './ws-heartbeat.js';
 import { upgradeQuery, isWsPayloadTooLarge, DEFAULT_MAX_WS_PAYLOAD, truncateWsReason } from './ws-upgrade.js';
 
+const MAX_BUFFERED_WS_MESSAGES = 32;
+
 export class DenoAdapter implements ServerAdapter
 {
     private servers          : any[] = [];
@@ -207,7 +209,10 @@ class DenoServerWebSocket
     private emitter            : any;
     private readonly heartbeat : WsHeartbeat;
     private isOpen             = false;
+    private closed             = false;
     private pending            : any[] = [];
+    private bufferedMessages   : any[] = [];
+    private setupComplete      = false;
 
     constructor(
         private socket: any,
@@ -246,6 +251,8 @@ class DenoServerWebSocket
         {
             this.socket.addEventListener( 'open', () =>
             {
+                if( this.closed ){ return }
+
                 this.isOpen = true;
                 this.flushPending();
                 this.heartbeat.start();
@@ -254,6 +261,8 @@ class DenoServerWebSocket
 
         this.socket.addEventListener( 'message', ( e: any ) =>
         {
+            if( this.closed ){ return }
+
             const maxPayload = this.wsOptions?.maxPayload ?? DEFAULT_MAX_WS_PAYLOAD;
 
             if( isWsPayloadTooLarge( e.data, maxPayload ))
@@ -262,18 +271,34 @@ class DenoServerWebSocket
 
                 return;
             }
+
+            if( !this.setupComplete && this.emitter.listenerCount( 'message' ) === 0 )
+            {
+                if( this.bufferedMessages.length < MAX_BUFFERED_WS_MESSAGES )
+                {
+                    this.bufferedMessages.push( e.data );
+                }
+
+                return;
+            }
+
             this.emitter.emit( 'message', e.data );
         });
         this.socket.addEventListener( 'close', ( e: any ) =>
         {
+            this.closed = true;
             this.isOpen = false;
             this.pending = [];
+            this.bufferedMessages = [];
             this.heartbeat.stop();
             this.emitter.emit( 'close', e.code, e.reason );
         });
         this.socket.addEventListener( 'error', ( e: any ) =>
         {
+            this.closed = true;
             this.isOpen = false;
+            this.pending = [];
+            this.bufferedMessages = [];
             this.heartbeat.stop();
 
             if( this.emitter.listenerCount( 'error' ) > 0 )
@@ -283,6 +308,32 @@ class DenoServerWebSocket
         });
 
         this.socket.addEventListener( 'pong', () => this.heartbeat.pong());
+    }
+
+    public flushBufferedMessages(): void
+    {
+        this.setupComplete = true;
+
+        if( this.closed || this.bufferedMessages.length === 0 )
+        {
+            this.bufferedMessages = [];
+
+            return;
+        }
+
+        const queued = this.bufferedMessages.splice( 0 );
+
+        if( this.emitter.listenerCount( 'message' ) === 0 )
+        {
+            return;
+        }
+
+        for( const msg of queued )
+        {
+            if( this.closed ){ break }
+
+            this.emitter.emit( 'message', msg );
+        }
     }
 
     private flushPending()
@@ -296,6 +347,8 @@ class DenoServerWebSocket
 
     send( data: any )
     {
+        if( this.closed ){ return }
+
         if( !this.isOpen )
         {
             this.pending.push( data );
@@ -308,15 +361,22 @@ class DenoServerWebSocket
 
     close( code?: number, reason?: string )
     {
+        this.closed = true;
         this.isOpen = false;
         this.heartbeat.stop();
         this.pending = [];
+        this.bufferedMessages = [];
         this.socket.close( code, reason !== undefined ? truncateWsReason( reason ) : undefined );
     }
 
     on( event: string, cb: Function )
     {
         this.emitter.on( event, cb as any );
+
+        if( event === 'message' && this.bufferedMessages.length > 0 && !this.setupComplete )
+        {
+            queueMicrotask(() => this.flushBufferedMessages());
+        }
     }
 
     off( event: string, cb: Function )

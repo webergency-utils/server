@@ -1,6 +1,8 @@
 name: Server CodeQL config
 
-# Tests intentionally exercise adversarial inputs (ReDoS rejection paths, etc.).
+# Ignore tests (intentional adversarial inputs), generated build output, fuzz harnesses, and benchmarks.
 paths-ignore:
   - 'tests/**'
-  - 'src/tests/**'
+  - 'dist/**'
+  - 'fuzz/**'
+  - 'bench/**'

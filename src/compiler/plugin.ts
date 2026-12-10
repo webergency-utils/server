@@ -139,6 +139,79 @@ function hasAnyNeeded( needed: NeededEmitLocals ): boolean
     return needed.validators.size > 0 || needed.parsers.size > 0 || needed.serializers.size > 0 || needed.hasBranchSerializers;
 }
 
+const TC_RUNTIME_VALIDATORS = '@webergency-utils/typechecker/runtime/validators';
+const TC_RUNTIME_PARSE      = '@webergency-utils/typechecker/runtime/parse';
+const TC_RUNTIME_SERIALIZE  = '@webergency-utils/typechecker/runtime/serialize';
+
+const VALIDATOR_ONLY_RUNTIME_PROPS = new Set([
+    'hasOnlyAllowedKeys',
+    'hasUniqueItems',
+    'isFormatValid',
+    'isMaxDateValid',
+    'isMinDateValid',
+    'isMultipleOfValid'
+]);
+
+function expressionsNeedValidatorRuntime( registry: ProjectRegistry, needed: NeededEmitLocals ): boolean
+{
+    if( needed.validators.size > 0 ){ return true }
+
+    let found = false;
+
+    const visit = ( node: ts.Node ) =>
+    {
+        if( found ){ return }
+
+        if(
+            ts.isPropertyAccessExpression( node )
+            && ts.isIdentifier( node.expression )
+            && node.expression.text === '__tcRuntime'
+            && VALIDATOR_ONLY_RUNTIME_PROPS.has( node.name.text )
+        )
+        {
+            found = true;
+
+            return;
+        }
+
+        ts.forEachChild( node, visit );
+    };
+
+    for( const hash of needed.parsers )
+    {
+        const expr = registry.parsers.get( hash );
+
+        if( expr ){ visit( expr ) }
+
+        if( found ){ return true }
+    }
+
+    for( const hash of needed.serializers )
+    {
+        const expr = registry.serializers.get( hash );
+
+        if( expr ){ visit( expr ) }
+
+        if( found ){ return true }
+    }
+
+    return false;
+}
+
+function createNamespaceImport( ident: string, moduleName: string ): ts.ImportDeclaration
+{
+    return ts.factory.createImportDeclaration(
+        undefined,
+        ts.factory.createImportClause(
+            false,
+            undefined,
+            ts.factory.createNamespaceImport( ts.factory.createIdentifier( ident ))
+        ),
+        ts.factory.createStringLiteral( moduleName ),
+        undefined
+    );
+}
+
 /** Emit locals are file-local `const __val_` / `__parse_` / `__ser_<hash>`, so imports come first. */
 function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals, existing: readonly ts.Statement[]): ts.Statement[]
 {
@@ -146,20 +219,62 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
 
     if( !hasAnyNeeded( needed )) { return prepends }
 
-    if( !hasNamespaceImport( existing, '__tcRuntime', '@webergency-utils/typechecker/runtime' ))
+    const needsValidatorsMod = expressionsNeedValidatorRuntime( registry, needed );
+    const needsParseMod = needed.parsers.size > 0;
+    const needsSerializeMod = needed.serializers.size > 0;
+    const activeMods: Array<{ ident : string, module : string }> = [];
+
+    if( needsValidatorsMod ){ activeMods.push({ ident : '__tcValidators', module : TC_RUNTIME_VALIDATORS }) }
+
+    if( needsParseMod ){ activeMods.push({ ident : '__tcParse', module : TC_RUNTIME_PARSE }) }
+
+    if( needsSerializeMod ){ activeMods.push({ ident : '__tcSerialize', module : TC_RUNTIME_SERIALIZE }) }
+
+    let validatorsSourceIdent = '__tcRuntime';
+
+    if( activeMods.length > 0 && !hasVariableDeclaration( existing, '__tcRuntime' ))
     {
-        prepends.push(
-            ts.factory.createImportDeclaration(
-                undefined,
-                ts.factory.createImportClause(
-                    false,
+        if( activeMods.length === 1 )
+        {
+            const only = activeMods[0];
+
+            if( !hasNamespaceImport( existing, '__tcRuntime', only.module ))
+            {
+                prepends.push( createNamespaceImport( '__tcRuntime', only.module ));
+            }
+        }
+        else
+        {
+            for( const mod of activeMods )
+            {
+                if( !hasNamespaceImport( existing, mod.ident, mod.module ))
+                {
+                    prepends.push( createNamespaceImport( mod.ident, mod.module ));
+                }
+            }
+
+            prepends.push(
+                ts.factory.createVariableStatement(
                     undefined,
-                    ts.factory.createNamespaceImport( ts.factory.createIdentifier( '__tcRuntime' ))
-                ),
-                ts.factory.createStringLiteral( '@webergency-utils/typechecker/runtime' ),
-                undefined
-            )
-        );
+                    ts.factory.createVariableDeclarationList([
+                        ts.factory.createVariableDeclaration(
+                            ts.factory.createIdentifier( '__tcRuntime' ),
+                            undefined,
+                            undefined,
+                            ts.factory.createObjectLiteralExpression(
+                                activeMods.map( mod => ts.factory.createSpreadAssignment( ts.factory.createIdentifier( mod.ident ))),
+                                false
+                            )
+                        )
+                    ], ts.NodeFlags.Const )
+                )
+            );
+
+            if( needsValidatorsMod )
+            {
+                validatorsSourceIdent = '__tcValidators';
+            }
+        }
     }
 
     if( needed.validators.size > 0 && !hasVariableDeclaration( existing, 'validators' ) && !hasVariableDeclaration( prepends, 'validators' ))
@@ -173,7 +288,7 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
                         undefined,
                         undefined,
                         ts.factory.createPropertyAccessExpression(
-                            ts.factory.createIdentifier( '__tcRuntime' ),
+                            ts.factory.createIdentifier( validatorsSourceIdent ),
                             'validators'
                         )
                     )
@@ -367,7 +482,7 @@ function metadataAppends( registry: ProjectRegistry, fileName: string, fileEndpo
                 ], true )
             )
         );
-        appends.push( symbolAssign( name, 'webergency.server.injectable', injectableMeta( 'controller', name, registry.providers.get( name )?.scope )));
+        appends.push( symbolAssign( name, 'webergency.server.injectable', injectableMeta( 'controller', name, info.scope ?? registry.providers.get( name )?.scope )));
     }
 
     for( const [name, info] of registry.modules.entries())
@@ -553,7 +668,7 @@ function findInsertionIndex( statements: readonly ts.Statement[]): number
                 {
                     const text = decl.name.text;
 
-                    if( text !== 'validators' && text !== '__withSer' && text !== '__registry' && !text.startsWith( '__val_' ) && !text.startsWith( '__parse_' ) && !text.startsWith( '__ser_' )) 
+                    if( text !== 'validators' && text !== '__tcRuntime' && text !== '__withSer' && text !== '__registry' && !text.startsWith( '__val_' ) && !text.startsWith( '__parse_' ) && !text.startsWith( '__ser_' )) 
                     {
                         isPrependedVar = false;
                         break;
@@ -578,6 +693,26 @@ function findInsertionIndex( statements: readonly ts.Statement[]): number
     return statements.length;
 }
 
+function bindingPatternHasName( pattern: ts.BindingName, name: string ): boolean
+{
+    if( ts.isIdentifier( pattern ))
+    {
+        return pattern.text === name;
+    }
+
+    for( const element of pattern.elements )
+    {
+        if( ts.isOmittedExpression( element )){ continue }
+
+        if( bindingPatternHasName( element.name, name ))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function hasVariableDeclaration( statements: readonly ts.Statement[], name: string ): boolean 
 {
     for( const statement of statements ) 
@@ -586,11 +721,46 @@ function hasVariableDeclaration( statements: readonly ts.Statement[], name: stri
         {
             for( const decl of statement.declarationList.declarations ) 
             {
-                if( ts.isIdentifier( decl.name ) && decl.name.text === name ) 
+                if( bindingPatternHasName( decl.name, name )) 
                 {
                     return true;
                 }
             }
+        }
+        else if( ts.isImportDeclaration( statement ))
+        {
+            const clause = statement.importClause;
+
+            if( !clause ){ continue }
+
+            if( clause.name && clause.name.text === name )
+            {
+                return true;
+            }
+
+            const bindings = clause.namedBindings;
+
+            if( !bindings ){ continue }
+
+            if( ts.isNamespaceImport( bindings ) && bindings.name.text === name )
+            {
+                return true;
+            }
+
+            if( ts.isNamedImports( bindings ))
+            {
+                for( const spec of bindings.elements )
+                {
+                    if( spec.name.text === name )
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        else if(( ts.isFunctionDeclaration( statement ) || ts.isClassDeclaration( statement )) && statement.name?.text === name )
+        {
+            return true;
         }
     }
 

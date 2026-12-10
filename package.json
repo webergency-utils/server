@@ -1,6 +1,6 @@
 {
   "name": "@webergency-utils/server",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "Industrial-grade Zero-Reflection AOT web server engine",
   "license": "MIT",
   "type": "module",
@@ -41,17 +41,18 @@
         "types": "./dist/compiler/register.d.cts",
         "default": "./dist/compiler/register.cjs"
       }
-    }
+    },
+    "./package.json": "./package.json"
   },
   "publishConfig": {
     "access": "public"
   },
   "files": [
-    "dist",
-    "!dist/**/*.map"
+    "dist"
   ],
   "scripts": {
     "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "pretest": "npm run build",
     "test": "vitest run",
     "bench": "tsx bench/index.ts",
@@ -62,10 +63,10 @@
     "fuzz": "npm run build:fuzz && jazzer fuzz/server.cjs",
     "coverage": "vitest run --coverage",
     "coverage:bun": "bun --bun ./node_modules/vitest/vitest.mjs run --coverage --coverage.provider=istanbul",
-    "coverage:runtime:node": "c8 --reporter=lcov --reporter=json --report-dir=coverage/runtime-node --include=dist/index.js node scripts/runtime-suite.mjs",
+    "coverage:runtime:node": "c8 --reporter=lcov --reporter=json --report-dir=coverage/runtime-node --include=dist/** node scripts/runtime-suite.mjs",
     "coverage:runtime:deno": "mkdir -p coverage/runtime-deno && rm -rf coverage/deno-profile && deno run --allow-net --allow-env --allow-read --allow-write --node-modules-dir=manual --min-dep-age=0 --coverage=coverage/deno-profile scripts/runtime-suite.mjs && deno coverage coverage/deno-profile --lcov --output=coverage/runtime-deno/lcov.info && node scripts/filter-lcov.mjs coverage/runtime-deno/lcov.info src/adapters/deno-adapter.ts",
-    "clean": "rm -rf ./dist ./dist-fuzz",
-    "reset": "npm run clean && rm -rf node_modules package-lock.json && npm i",
+    "clean": "node -e \"const fs = require('fs'); for (const p of ['./dist', './dist-fuzz']) fs.rmSync(p, { recursive: true, force: true });\"",
+    "reset": "npm run clean && node -e \"const fs = require('fs'); for (const p of ['./node_modules', './package-lock.json']) fs.rmSync(p, { recursive: true, force: true });\" && npm i",
     "build": "npm run clean && npm run build:esm && npm run build:cjs",
     "build:esm": "tsx src/compiler/cli.ts -p tsconfig.build.json",
     "build:cjs": "tsup",
@@ -73,7 +74,7 @@
     "prepublishOnly": "npm run build",
     "dependabot": "node scripts/merge-dependabot.mjs",
     "commit": "node --input-type=module -e \"import { readFileSync } from 'node:fs'; import { execSync } from 'node:child_process'; const version = JSON.parse(readFileSync('./package.json', 'utf8')).version.trim(); execSync('git add . && git commit -m ' + JSON.stringify('Version ' + version), { stdio: 'inherit' });\"",
-    "version": "npm run build && npm publish --access public && npm run commit && git push"
+    "version": "npm run build"
   },
   "repository": {
     "type": "git",
@@ -84,20 +85,26 @@
   },
   "homepage": "https://github.com/webergency-utils/server#readme",
   "dependencies": {
-    "@webergency-utils/typechecker": "^0.11.0"
+    "@webergency-utils/typechecker": "^0.12.0"
   },
   "peerDependencies": {
     "typescript": "^5 || ^6"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22"
   },
   "overrides": {
     "brace-expansion": "^5.0.9",
-    "minimatch": "^11.0.4",
-    "glob": "^14.0.3",
+    "minimatch": "^11.0.12",
+    "glob": "^14.0.9",
     "esbuild": "^0.28.2",
-    "nanoid": "^3.3.18"
+    "nanoid": "^3.3.18",
+    "tar": "^8.1.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

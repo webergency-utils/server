@@ -680,8 +680,13 @@ export class Router
     {
         if( !this.compiled ){ this.compile() }
 
-        return this.matchMethod( method, path )
-            || ( method === 'HEAD' ? this.matchMethod( 'GET', path ) : null );
+        const staticHit = this.staticLookupByMethod.get( method )?.get( path )
+            ?? ( method === 'HEAD' ? this.staticLookupByMethod.get( 'GET' )?.get( path ) : undefined );
+
+        if( staticHit !== undefined ){ return staticHit.match }
+
+        return this.matchDynamic( method, path )
+            ?? ( method === 'HEAD' ? this.matchDynamic( 'GET', path ) : null );
     }
 
     /**

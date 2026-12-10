@@ -1,5 +1,9 @@
 const HTTP_MESSAGES: Record<number, string> = { 100 : 'Continue', 101 : 'Switching Protocols', 102 : 'Processing', 103 : 'Early Hints', 200 : 'OK', 201 : 'Created', 202 : 'Accepted', 203 : 'Non-Authoritative Information', 204 : 'No Content', 205 : 'Reset Content', 206 : 'Partial Content', 207 : 'Multi-Status', 208 : 'Already Reported', 226 : 'IM Used', 300 : 'Multiple Choices', 301 : 'Moved Permanently', 302 : 'Found', 303 : 'See Other', 304 : 'Not Modified', 305 : 'Use Proxy', 307 : 'Temporary Redirect', 308 : 'Permanent Redirect', 400 : 'Bad Request', 401 : 'Unauthorized', 402 : 'Payment Required', 403 : 'Forbidden', 404 : 'Not Found', 405 : 'Method Not Allowed', 406 : 'Not Acceptable', 407 : 'Proxy Authentication Required', 408 : 'Request Timeout', 409 : 'Conflict', 410 : 'Gone', 411 : 'Length Required', 412 : 'Precondition Failed', 413 : 'Payload Too Large', 414 : 'URI Too Long', 415 : 'Unsupported Media Type', 416 : 'Range Not Satisfiable', 417 : 'Expectation Failed', 418 : 'I\'m a teapot', 421 : 'Misdirected Request', 422 : 'Unprocessable Entity', 423 : 'Locked', 424 : 'Failed Dependency', 425 : 'Too Early', 426 : 'Upgrade Required', 428 : 'Precondition Required', 429 : 'Too Many Requests', 431 : 'Request Header Fields Too Large', 451 : 'Unavailable For Legal Reasons', 500 : 'Internal Server Error', 501 : 'Not Implemented', 502 : 'Bad Gateway', 503 : 'Service Unavailable', 504 : 'Gateway Timeout', 505 : 'HTTP Version Not Supported', 506 : 'Variant Also Negotiates', 507 : 'Insufficient Storage', 508 : 'Loop Detected', 510 : 'Not Extended', 511 : 'Network Authentication Required' };
 
+/**
+ * Base application error carrying an HTTP/RPC status code, optional client-safe `data`,
+ * and optional `debug` payload (logged server-side and stripped from 5xx responses).
+ */
 export class ServerError extends Error
 {
     constructor( public code: number, message: string, public data?: Record<string, any>, public debug?: Record<string, any> )
@@ -40,6 +44,10 @@ export function httpStatusFromError( err: unknown ): number
     return 500;
 }
 
+/**
+ * HTTP-oriented {@link ServerError} that defaults its message to the standard RFC reason phrase
+ * for `code` when no explicit message string is supplied.
+ */
 export class HTTPServerError extends ServerError
 {
     constructor( code: number, message: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -52,6 +60,7 @@ export class HTTPServerError extends ServerError
     }
 }
 
+/** HTTP 400 Bad Request error. */
 export class BadRequestError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -62,6 +71,7 @@ export class BadRequestError extends HTTPServerError
     }
 }
 
+/** HTTP 401 Unauthorized error. */
 export class UnauthorizedError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -72,6 +82,7 @@ export class UnauthorizedError extends HTTPServerError
     }
 }
 
+/** HTTP 403 Forbidden error. */
 export class ForbiddenError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -82,6 +93,7 @@ export class ForbiddenError extends HTTPServerError
     }
 }
 
+/** HTTP 404 Not Found error. */
 export class NotFoundError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -92,6 +104,7 @@ export class NotFoundError extends HTTPServerError
     }
 }
 
+/** HTTP 409 Conflict error. */
 export class ConflictError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -102,6 +115,7 @@ export class ConflictError extends HTTPServerError
     }
 }
 
+/** HTTP 412 Precondition Failed error. */
 export class PreconditionFailedError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -112,6 +126,7 @@ export class PreconditionFailedError extends HTTPServerError
     }
 }
 
+/** HTTP 429 Too Many Requests error. */
 export class RateLimitError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -122,6 +137,7 @@ export class RateLimitError extends HTTPServerError
     }
 }
 
+/** HTTP 500 Internal Server Error. */
 export class InternalServerError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );
@@ -132,6 +148,7 @@ export class InternalServerError extends HTTPServerError
     }
 }
 
+/** HTTP 503 Service Unavailable error. */
 export class ServiceUnavailableError extends HTTPServerError
 {
     constructor( message?: string, data?: Record<string, any>, debug?: Record<string, any> );

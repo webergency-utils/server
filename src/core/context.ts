@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'async_hooks';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EndpointMetadata } from './types.js';
 import type { ServerRequest } from './server-request.js';
 import type { ApplicationRegistry } from './registry.js';
@@ -16,7 +16,11 @@ export interface RequestContext
     wsController?      : any
 }
 
-const storage = new AsyncLocalStorage<RequestContext>();
+const REQUEST_CONTEXT_STORAGE_KEY = Symbol.for( 'webergency.server.requestContextStorage' );
+const storage: AsyncLocalStorage<RequestContext> = (
+    ( globalThis as any )[REQUEST_CONTEXT_STORAGE_KEY]
+    ?? (( globalThis as any )[REQUEST_CONTEXT_STORAGE_KEY] = new AsyncLocalStorage<RequestContext>())
+);
 
 export class Context 
 {

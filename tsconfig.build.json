@@ -15,6 +15,7 @@
         "dist",
         "tests",
         "fuzz",
-        "bench"
+        "bench",
+        "src/compiler/ts.ts"
     ]
 }

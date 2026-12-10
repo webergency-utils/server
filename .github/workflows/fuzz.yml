@@ -2,9 +2,9 @@ name: Fuzzing
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ "main" ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ "main" ]
   schedule:
     - cron: '0 0 * * 0'
 
@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -32,4 +34,4 @@ jobs:
         run: npm run build:fuzz
 
       - name: Run fuzzer
-        run: npx jazzer fuzz/server.cjs --sync -- -runs=10000 -max_total_time=300
+        run: npx jazzer fuzz/server.cjs -- -runs=10000 -max_total_time=300

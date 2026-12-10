@@ -271,14 +271,24 @@ export class MultiBuffer
     {
         length = Math.min( length, buffer.length );
 
-        if( offset + length <= this.totalLength )
+        if( offset < 0 || length < 0 || offset + length > this.totalLength )
         {
-            const range = this.getRange( offset );
-
-            return this.bytesEqual( buffer, range.index, range.start, length );
+            return false;
         }
 
-        return false;
+        if( length === 0 )
+        {
+            return true;
+        }
+
+        const range = this.getRange( offset );
+
+        if( !range.buffers.length )
+        {
+            return false;
+        }
+
+        return this.bytesEqual( buffer, range.index, range.start, length );
     }
 
     indexOf( buffer: Buffer | string, offset = 0, encoding: BufferEncoding = 'utf8' ): number
@@ -365,15 +375,24 @@ export class MultiBuffer
             buffer = Buffer.from( buffer, encoding );
         }
 
+        if( offset < 0 )
+        {
+            offset = Math.max( 0, this.totalLength + offset );
+        }
+
         const indexOf = this.indexOf( buffer, offset, encoding );
 
-        if( indexOf === -1 )
+        if( indexOf === -1 && buffer.length > 1 )
         {
-            for( let length = Math.min( buffer.length - 1, this.totalLength ); length > 0; --length )
+            const maxLen = Math.min( buffer.length - 1, this.totalLength - offset );
+
+            for( let length = maxLen; length > 0; --length )
             {
-                if( this.equals( buffer, this.totalLength - length, length ))
+                const pos = this.totalLength - length;
+
+                if( this.equals( buffer, pos, length ))
                 {
-                    return this.totalLength - length;
+                    return pos;
                 }
             }
         }

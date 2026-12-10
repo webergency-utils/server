@@ -44,8 +44,12 @@ describe( 'generateManifestCode', () =>
         expect( code ).toContain( "registerController('AppController'" );
         expect( code ).toContain( "registerProvider('AppService'" );
         expect( code ).toContain( "registerModule('AppModule'" );
-        expect( code ).toContain( "import * as __tcRuntime from '@webergency-utils/typechecker/runtime'" );
-        expect( code ).toContain( 'const validators = __tcRuntime.validators' );
+        expect( code ).toContain( "import * as __tcValidators from '@webergency-utils/typechecker/runtime/validators'" );
+        expect( code ).toContain( "import * as __tcParse from '@webergency-utils/typechecker/runtime/parse'" );
+        expect( code ).toContain( "import * as __tcSerialize from '@webergency-utils/typechecker/runtime/serialize'" );
+        expect( code ).toContain( 'const __tcRuntime = { ...__tcValidators, ...__tcParse, ...__tcSerialize };' );
+        expect( code ).toContain( 'const validators = __tcValidators.validators' );
+        expect( code ).not.toContain( "'@webergency-utils/typechecker/runtime'" );
         expect( code ).toContain( 'EXTERNAL MANIFESTS' );
         expect( code ).toContain( 'var __val_abc123' );
         expect( code ).toContain( 'var __parse_abc123_strip_json' );

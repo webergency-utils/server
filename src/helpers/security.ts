@@ -7,11 +7,21 @@ const SIZE_UNITS: Record<string, number> = {
   gb : 1024 * 1024 * 1024
 };
 
+const MAX_SIZE_CACHE_ENTRIES = 256;
+const MAX_MERGED_PAIR_CACHE_ENTRIES = 256;
 const sizeCache = new Map<string, number>();
 
 export function parseSize( size: string | number ): number 
 {
-    if( typeof size === 'number' ) { return size }
+    if( typeof size === 'number' )
+    {
+        if( !Number.isFinite( size ) || size < 0 )
+        {
+            throw new Error( `Invalid size format: "${size}". Size must be a non-negative finite number.` );
+        }
+
+        return Math.floor( size );
+    }
 
     const cached = sizeCache.get( size );
 
@@ -22,6 +32,14 @@ export function parseSize( size: string | number ): number
     if( !match ) { throw new Error( `Invalid size format: "${size}". Use formats like "2mb", "500kb", "1gb".` ) }
 
     const bytes = Math.floor( parseFloat( match[1]) * SIZE_UNITS[match[2]]);
+
+    if( sizeCache.size >= MAX_SIZE_CACHE_ENTRIES )
+    {
+        const oldest = sizeCache.keys().next().value;
+
+        if( oldest !== undefined ){ sizeCache.delete( oldest ) }
+    }
+
     sizeCache.set( size, bytes );
 
     return bytes;
@@ -79,8 +97,9 @@ const allowedContentTypesCache = new WeakMap<SecurityOptions, Set<string>>();
 
 export interface CompiledAllowedHosts
 {
-    exact    : Set<string>
-    suffixes : Array<{ root : string, suffix : string }>
+    exact     : Set<string>
+    exactPort : Set<string>
+    suffixes  : Array<{ root : string, suffix : string, port? : string }>
 }
 
 const allowedHostsCache = new WeakMap<SecurityOptions, CompiledAllowedHosts>();
@@ -112,36 +131,87 @@ export function getCompiledAllowedHosts( cfg: SecurityOptions ): CompiledAllowed
     if( !compiled )
     {
         const exact = new Set<string>();
-        const suffixes: Array<{ root : string, suffix : string }> = [];
+        const exactPort = new Set<string>();
+        const suffixes: Array<{ root : string, suffix : string, port? : string }> = [];
 
         for( const raw of cfg.allowedHosts )
         {
             const trimmed = raw.trim().toLowerCase();
-            const entry = trimmed.endsWith( '.' ) ? trimmed.slice( 0, -1 ) : trimmed;
 
-            if( !entry ){ continue }
+            if( !trimmed ){ continue }
 
-            if( entry.startsWith( '.' ))
+            if( trimmed.startsWith( '.' ))
             {
-                const root = entry.slice( 1 );
+                let hostPart = trimmed;
+                let port: string | undefined;
+                const colonIdx = trimmed.indexOf( ':' );
+
+                if( colonIdx !== -1 )
+                {
+                    if( trimmed.indexOf( ':', colonIdx + 1 ) !== -1 || !isValidPortRange( trimmed, colonIdx + 1, trimmed.length ))
+                    {
+                        continue;
+                    }
+
+                    hostPart = trimmed.slice( 0, colonIdx );
+                    port = String( parseInt( trimmed.slice( colonIdx + 1 ), 10 ));
+                }
+
+                const normalized = hostPart.endsWith( '.' ) ? hostPart.slice( 0, -1 ) : hostPart;
+                const root = normalized.slice( 1 );
 
                 if( root )
                 {
-                    suffixes.push({ root, suffix : entry });
+                    suffixes.push({ root, suffix : normalized, port });
                 }
+
+                continue;
             }
-            else if( entry.includes( ':' ) && !entry.startsWith( '[' ))
+
+            if( trimmed.startsWith( '[' ))
             {
-                exact.add( entry );
-                exact.add( `[${entry}]` );
+                const parsed = parseHostAndPort( trimmed );
+
+                if( !parsed ){ continue }
+
+                if( parsed.port !== undefined )
+                {
+                    exactPort.add( `${parsed.hostname}:${parsed.port}` );
+                }
+                else
+                {
+                    exact.add( parsed.hostname );
+                }
+
+                continue;
+            }
+
+            const firstColon = trimmed.indexOf( ':' );
+
+            // Bare IPv6 literal (e.g. `::1`, `2001:db8::1`) contains at least two colons.
+            if( firstColon !== -1 && trimmed.indexOf( ':', firstColon + 1 ) !== -1 )
+            {
+                exact.add( trimmed );
+                exact.add( `[${trimmed}]` );
+
+                continue;
+            }
+
+            const parsed = parseHostAndPort( trimmed );
+
+            if( !parsed ){ continue }
+
+            if( parsed.port !== undefined )
+            {
+                exactPort.add( `${parsed.hostname}:${parsed.port}` );
             }
             else
             {
-                exact.add( entry );
+                exact.add( parsed.hostname );
             }
         }
 
-        compiled = { exact, suffixes };
+        compiled = { exact, exactPort, suffixes };
         allowedHostsCache.set( cfg, compiled );
     }
 
@@ -168,7 +238,7 @@ function isValidPortRange( str: string, start: number, end: number ): boolean
     return port >= 1 && port <= 65535;
 }
 
-export function extractHostname( hostHeader: string ): string | null
+function parseHostAndPort( hostHeader: string ): { hostname : string, port : string | undefined } | null
 {
     const trimmed = hostHeader.trim();
 
@@ -190,19 +260,24 @@ export function extractHostname( hostHeader: string ): string | null
             return null;
         }
 
+        let port: string | undefined;
+
         if( closeIdx + 1 < trimmed.length )
         {
             if( trimmed.charCodeAt( closeIdx + 1 ) !== 58 || !isValidPortRange( trimmed, closeIdx + 2, trimmed.length ))
             {
                 return null;
             }
+
+            port = String( parseInt( trimmed.slice( closeIdx + 2 ), 10 ));
         }
 
-        return trimmed.slice( 0, closeIdx + 1 ).toLowerCase();
+        return { hostname : trimmed.slice( 0, closeIdx + 1 ).toLowerCase(), port };
     }
 
     const firstColon = trimmed.indexOf( ':' );
     let rawHost = trimmed;
+    let port: string | undefined;
 
     if( firstColon !== -1 )
     {
@@ -212,6 +287,7 @@ export function extractHostname( hostHeader: string ): string | null
         }
 
         rawHost = trimmed.slice( 0, firstColon );
+        port = String( parseInt( trimmed.slice( firstColon + 1 ), 10 ));
     }
 
     if( rawHost.endsWith( '.' ))
@@ -224,7 +300,12 @@ export function extractHostname( hostHeader: string ): string | null
         rawHost = rawHost.slice( 0, -1 );
     }
 
-    return rawHost.toLowerCase();
+    return { hostname : rawHost.toLowerCase(), port };
+}
+
+export function extractHostname( hostHeader: string ): string | null
+{
+    return parseHostAndPort( hostHeader )?.hostname ?? null;
 }
 
 export function isHostAllowed( hostHeader: string | null, cfg?: SecurityOptions ): boolean
@@ -236,18 +317,23 @@ export function isHostAllowed( hostHeader: string | null, cfg?: SecurityOptions 
 
     if( !hostHeader ){ return false }
 
-    const hostname = extractHostname( hostHeader );
+    const parsed = parseHostAndPort( hostHeader );
 
-    if( !hostname ){ return false }
+    if( !parsed ){ return false }
 
+    const { hostname, port } = parsed;
     const compiled = getCompiledAllowedHosts( cfg );
 
     if( !compiled ){ return true }
 
     if( compiled.exact.has( hostname )){ return true }
 
-    for( const { root, suffix } of compiled.suffixes )
+    if( port !== undefined && compiled.exactPort.has( `${hostname}:${port}` )){ return true }
+
+    for( const { root, suffix, port : requiredPort } of compiled.suffixes )
     {
+        if( requiredPort !== undefined && port !== requiredPort ){ continue }
+
         if( hostname === root || hostname.endsWith( suffix ))
         {
             return true;
@@ -294,6 +380,14 @@ export function mergeSecurityConfigs( configs: ( SecurityOptions | boolean | und
             }
 
             const computed = computeMergedSecurityConfigs( configs );
+
+            if( inner.size >= MAX_MERGED_PAIR_CACHE_ENTRIES )
+            {
+                const oldest = inner.keys().next().value;
+
+                if( oldest !== undefined ){ inner.delete( oldest ) }
+            }
+
             inner.set( second, computed );
 
             return computed;
@@ -656,9 +750,25 @@ export function generateSecurityHeaders( config: SecurityOptions | boolean | und
                 }
 
                 const origins = Array.isArray( allowlist ) ? allowlist : [allowlist];
-                const safeOrigins = origins.filter( o => typeof o === 'string' && !hasHeaderCtl( o ) && !/[,()]/.test( o ));
+                const safeOrigins: string[] = [];
+                let allSafe = true;
 
-                if( safeOrigins.length === origins.length )
+                for( let i = 0; i < origins.length; i++ )
+                {
+                    const raw = origins[i];
+
+                    if( typeof raw !== 'string' || hasHeaderCtl( raw ) || /[,()]/.test( raw ))
+                    {
+                        allSafe = false;
+
+                        break;
+                    }
+
+                    // RFC 8941 Structured Fields: `self` is a bare token, not CSP-quoted `'self'`.
+                    safeOrigins.push( raw === "'self'" ? 'self' : raw );
+                }
+
+                if( allSafe )
                 {
                     parts.push( `${feature}=(${safeOrigins.join( ' ' )})` );
                 }

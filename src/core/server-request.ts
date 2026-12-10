@@ -1,4 +1,4 @@
-import { parseQueryString } from '@webergency-utils/typechecker/runtime';
+import { parseQueryString } from '@webergency-utils/typechecker/runtime/parse';
 import { Context, type RequestContext } from './context.js';
 import { EMPTY_PARAMS } from './router.js';
 import { PeerCert } from './types.js';
@@ -78,9 +78,50 @@ export interface ServerRequestInit extends SecurityOptions
     preParsedBody?      : unknown
     raw?                : ArrayBuffer
     preReadRaw?         : ArrayBuffer
+    /** Skip registering `req` in the facade WeakMap (used for shared template Requests like RPC). */
+    skipFacadeCache?    : boolean
 }
 
-const requestFacadeMap = new WeakMap<object, ServerRequest>();
+const REQUEST_FACADE_MAP_KEY = Symbol.for( 'webergency.server.requestFacadeMap' );
+const requestFacadeMap: WeakMap<object, ServerRequest> = (
+    ( globalThis as any )[REQUEST_FACADE_MAP_KEY]
+    ?? (( globalThis as any )[REQUEST_FACADE_MAP_KEY] = new WeakMap<object, ServerRequest>())
+);
+const SERVER_REQUEST_BRAND = Symbol.for( 'webergency.server.ServerRequest' );
+
+function looksLikeJsonSyntax( text: string ): boolean
+{
+    const len = text.length;
+    let start = 0;
+
+    while( start < len && text.charCodeAt( start ) <= 0x20 ){ start++ }
+
+    if( start === len ){ return false }
+
+    let end = len - 1;
+
+    while( end > start && text.charCodeAt( end ) <= 0x20 ){ end-- }
+
+    const first = text.charCodeAt( start );
+    const last = text.charCodeAt( end );
+
+    if( first === 0x7b /* { */ && last === 0x7d /* } */ ){ return true }
+
+    if( first === 0x5b /* [ */ && last === 0x5d /* ] */ ){ return true }
+
+    if( first === 0x22 /* " */ && last === 0x22 /* " */ && end > start ){ return true }
+
+    const trimmed = ( start === 0 && end === len - 1 ) ? text : text.slice( start, end + 1 );
+
+    if( trimmed === 'true' || trimmed === 'false' || trimmed === 'null' ){ return true }
+
+    if(( first === 0x2d /* - */ || ( first >= 0x30 && first <= 0x39 )) && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test( trimmed ))
+    {
+        return true;
+    }
+
+    return false;
+}
 
 function hasDirectSecurityOption( obj: ServerRequestInit ): boolean
 {
@@ -113,7 +154,18 @@ function hasDirectSecurityOption( obj: ServerRequestInit ): boolean
  */
 export class ServerRequest
 {
-    #req                 : Request;
+    readonly [SERVER_REQUEST_BRAND] = true;
+    #req : Request;
+
+    static [Symbol.hasInstance]( instance: unknown ): boolean
+    {
+        if( this !== ServerRequest )
+        {
+            return Function.prototype[Symbol.hasInstance].call( this, instance );
+        }
+
+        return Boolean( instance && typeof instance === 'object' && ( instance as any )[SERVER_REQUEST_BRAND] === true );
+    }
     #url?                : URL;
     #path?               : string;
     #params?             : Record<string, string>;
@@ -210,7 +262,7 @@ export class ServerRequest
             }
         }
 
-        if( req && typeof req === 'object' && !requestFacadeMap.has( req ))
+        if( !opts?.skipFacadeCache && req && typeof req === 'object' && !requestFacadeMap.has( req ))
         {
             requestFacadeMap.set( req, this );
         }
@@ -351,19 +403,24 @@ export class ServerRequest
     {
         if( !this.#headers )
         {
+            const map: Record<string, string> = Object.create( null );
+
             if( typeof this.#req.headers.forEach === 'function' )
             {
-                const map: Record<string, string> = {};
                 this.#req.headers.forEach(( val, key ) =>
                 {
                     map[key] = val;
                 });
-                this.#headers = map;
             }
             else
             {
-                this.#headers = Object.fromEntries( this.#req.headers.entries());
+                for( const [ key, val ] of this.#req.headers.entries())
+                {
+                    map[key] = val;
+                }
             }
+
+            this.#headers = map;
         }
 
         return this.#headers;
@@ -635,7 +692,7 @@ export class ServerRequest
     {
         if( this.#raw !== undefined ){ return this.#raw }
 
-        this.#raw = await readRawBody( this.#req, securityOverride ?? this.#security );
+        this.#raw = await readRawBody( this.#req, securityOverride ?? this.#security, this.signal );
 
         return this.#raw;
     }
@@ -688,16 +745,11 @@ export class ServerRequest
 
         const text = decodeBodyText( raw );
 
-        try
+        if( looksLikeJsonSyntax( text ))
         {
-            JSON.parse( text );
             this.#bodyContentType = 'application/json';
 
             return { kind : 'json', text };
-        }
-        catch
-        {
-            // fall through
         }
 
         if( looksLikeUrlEncoded( text ))
@@ -739,16 +791,11 @@ export class ServerRequest
 
         const text = decodeBodyText( raw );
 
-        try
+        if( looksLikeJsonSyntax( text ))
         {
-            JSON.parse( text );
             this.#bodyContentType = 'application/json';
 
             return undefined;
-        }
-        catch
-        {
-            // fall through
         }
 
         if( looksLikeUrlEncoded( text ))
@@ -790,17 +837,14 @@ export class ServerRequest
             return undefined;
         }
 
-        try
+        if( looksLikeJsonSyntax( text ))
         {
-            JSON.parse( text );
             this.#bodyContentType = 'application/json';
 
             return text;
         }
-        catch
-        {
-            return undefined;
-        }
+
+        return undefined;
     }
 
     /**
@@ -911,7 +955,7 @@ export class ServerRequest
             this.#req.headers.get( 'content-type' ),
             this.#files,
             maxTotal,
-            this.#signal
+            this.signal
         );
 
         this.#multipart = result;

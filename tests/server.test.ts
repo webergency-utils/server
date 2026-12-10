@@ -1893,7 +1893,7 @@ describe( 'Server & Metadata', () =>
 
             // Act
             const res = await server.fetch( new Request( 'http://localhost/ws/42?q=hi', {
-                headers : { upgrade : 'websocket' }
+                headers : { upgrade : 'websocket', connection : 'upgrade' }
             }));
 
             // Assert
@@ -1931,7 +1931,7 @@ describe( 'Server & Metadata', () =>
 
             // Act
             const res = await server.fetch( new Request( 'http://localhost/ws-no', {
-                headers : { upgrade : 'websocket' }
+                headers : { upgrade : 'websocket', connection : 'upgrade' }
             }));
 
             // Assert
@@ -1979,7 +1979,7 @@ describe( 'Server & Metadata', () =>
 
             // Act
             const res = await server.fetch( new Request( 'http://localhost/ws-bad', {
-                headers : { upgrade : 'websocket' }
+                headers : { upgrade : 'websocket', connection : 'upgrade' }
             }));
 
             // Assert
