@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-11
+
+### Changed
+- Upgraded `@webergency-utils/typechecker` dependency to `^0.12.1`.
+
+### Fixed
+- Fixed ClusterFuzzLite PR fuzzing workflow configuration (`cflite_pr.yml`, `.clusterfuzzlite/Dockerfile`, `.clusterfuzzlite/build.sh`) for JavaScript fuzz targets and updated `oss-fuzz-base/base-builder-javascript` (#92).
+
 ## [0.12.0] - 2026-12-10
 
 ### Added
