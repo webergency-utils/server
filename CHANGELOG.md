@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-14
+
+### Fixed
+- Fixed Dependabot auto-merge workflow (`dependabot-auto-merge.yml`) to match `github_actions` (underscore) and `docker` ecosystems.
+
+### Changed
+- Updated `github/codeql-action` (`init`, `analyze`, `upload-sarif`) to `4.39.6` (#94, #95, #97) and ClusterFuzzLite `oss-fuzz-base/base-builder-javascript` base image (#98).
+
 ## [0.12.1] - 2026-12-11
 
 ### Changed
