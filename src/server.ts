@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { Router, RouteMatch, type RouteLookup } from './core/router.js';
 import { joinQueryStrings, pathnameFromUrl, queryStringFromBag } from './helpers/query-string.js';
-import { ApplicationRegistry, getRegistry, runWithRegistry } from './core/registry.js';
+import { ApplicationRegistry, runWithRegistry } from './core/registry.js';
 import { bootstrapRegistry } from './core/bootstrap.js';
 import
 {
@@ -647,12 +647,6 @@ export class Server extends EventEmitter
         {
             this.bootstrapPromise = undefined;
         }
-    }
-
-    /** @deprecated Use ensureReady() — kept for tests that called init(). */
-    private async init()
-    {
-        await this.ensureReady();
     }
 
     public override on<K extends keyof ServerEvents>( event: K, handler: ServerEvents[K]): this;

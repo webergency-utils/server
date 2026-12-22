@@ -5,7 +5,6 @@ import
     HTTP_METHOD_DECORATORS,
     PARAM_DECORATORS,
     parseExpression,
-    decoratorName,
     extractCorsConfig,
     extractSecurityConfig,
     extractFileConfig,
@@ -118,20 +117,6 @@ describe( 'parseExpression', () =>
 
         const raw = firstArgExpression( 'Date.now()' );
         expect( parseExpression( raw.expr, raw.sourceFile )).toEqual({ __raw_code__ : 'Date.now()' });
-    });
-});
-
-describe( 'decoratorName', () =>
-{
-    it( 'should read bare and call-expression decorator names', () =>
-    {
-        // Arrange
-        const bare = classDecorators( '@Public class C {}' );
-        const call = classDecorators( '@Cors({ origin: true }) class C {}' );
-
-        // Act / Assert
-        expect( decoratorName( bare.decorators![0])).toBe( 'Public' );
-        expect( decoratorName( call.decorators![0])).toBe( 'Cors' );
     });
 });
 

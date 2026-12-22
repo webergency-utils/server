@@ -5,7 +5,7 @@ import { NodeAdapter } from '../src/adapters/node-adapter.js';
 import { normalizeHostList } from '../src/adapters/adapter.js';
 import { ApplicationRegistry, runWithRegistry } from '../src/core/registry.js';
 import { RequestProcessor } from '../src/core/request-processor.js';
-import { SimpleMultibuffer, WebsocketFrame } from '../src/helpers/ws-frame.js';
+import { MultiBuffer, WebsocketFrame } from '../src/helpers/ws-frame.js';
 
 const { mockCreateSecureContext, mockHttpsCreateServer } = vi.hoisted(() =>
     ({
@@ -62,7 +62,7 @@ function createMockSocket()
 /** Client-to-server frames must be masked, so simulated client traffic sets the mask bit. */
 function wsFrame( opcode : number, payload : Buffer | string = Buffer.alloc( 0 ))
 {
-    const buf = new SimpleMultibuffer();
+    const buf = new MultiBuffer();
     WebsocketFrame.write( buf, payload, { opcode, mask : true });
 
     return buf.spliceConcat( 0, buf.length );

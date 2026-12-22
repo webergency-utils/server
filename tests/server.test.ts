@@ -1690,7 +1690,7 @@ describe( 'Server & Metadata', () =>
             expect(( server as any ).serverAdapter ).toBeDefined();
         });
 
-        it( 'should bootstrap via deprecated init()', async () =>
+        it( 'should bootstrap via ensureReady()', async () =>
         {
             // Arrange
             const server = setupServer( 3000, ( registry ) =>
@@ -1709,7 +1709,7 @@ describe( 'Server & Metadata', () =>
             });
 
             // Act
-            ( server as any ).init();
+            await server.ensureReady();
             const res = await server.fetch( new Request( 'http://localhost/init' ));
 
             // Assert

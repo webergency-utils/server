@@ -569,38 +569,6 @@ export class MetadataCollector
         return null;
     }
 
-    /** Property types that name a registered singleton are injected into the controller. */
-    public scanInjections( cls: ts.ClassDeclaration, controllerName: string ): void
-    {
-        const registry = this.registry;
-        const info = registry.controllers.get( controllerName );
-
-        if( !info ) { return }
-
-        const type = this.checker.getTypeAtLocation( cls );
-        const properties = this.checker.getPropertiesOfType( type );
-
-        for( const prop of properties ) 
-        {
-            const propDecl = prop.valueDeclaration;
-
-            if( propDecl && ( ts.isPropertyDeclaration( propDecl ) || ts.isPropertySignature( propDecl ))) 
-            {
-                const propType = this.checker.getTypeAtLocation( propDecl );
-                const typeName = resolveTokenFromType( propDecl.type, propType, this.checker );
-
-                if( typeName ) 
-                {
-                    // Check if type matches a registered singleton
-                    if( registry.guards.has( typeName ) || registry.interceptors.has( typeName ) || registry.controllers.has( typeName )) 
-                    {
-                        info.injections.set( prop.getName(), typeName );
-                    }
-                }
-            }
-        }
-    }
-
     public guardDirectives( decorators: readonly ts.Decorator[] | undefined ): MergeDirectives<any>
     {
         return readDirectives( decorators, {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Readable } from 'node:stream';
-import { isNodeReadable, toStreamOrBinaryBody, isBinaryOrStreamBody } from '../src/helpers/response-body.js';
+import { isNodeReadable, toStreamOrBinaryBody } from '../src/helpers/response-body.js';
 
 describe( 'response-body helpers', () =>
 {
@@ -30,7 +30,6 @@ describe( 'response-body helpers', () =>
         // Arrange / Act / Assert
         expect( toStreamOrBinaryBody( null )).toBeUndefined();
         expect( toStreamOrBinaryBody( 'text' )).toBeUndefined();
-        expect( isBinaryOrStreamBody( 'text' )).toBe( false );
 
         const blob = new Blob([ 'hi' ]);
         expect( toStreamOrBinaryBody( blob )).toBe( blob );
@@ -40,7 +39,6 @@ describe( 'response-body helpers', () =>
 
         const view = new Uint8Array([ 9 ]);
         expect( toStreamOrBinaryBody( view )).toBe( view );
-        expect( isBinaryOrStreamBody( view )).toBe( true );
 
         const web = new ReadableStream();
         expect( toStreamOrBinaryBody( web )).toBe( web );

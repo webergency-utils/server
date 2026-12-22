@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-22
+
+### Changed
+- Upgraded `@webergency-utils/typechecker` dependency to `^0.12.2`.
+- Removed legacy sidecar manifest and `node_modules` discovery pipeline (`compiler/discovery.ts` / `discoverFromEntryPoint`, `generateManifestCode`, `ProjectRegistry.externalManifests`); extracted `objectToExpression()` into `compiler/object-to-expression.ts`.
+- Removed unused internal compiler/runtime code (`MetadataCollector.scanInjections`, `ProjectRegistry['controllers'].injections`, deprecated private `Server.init()`, `isBinaryOrStreamBody`, `SimpleMultibuffer` alias, `decoratorName`, unused imports, and stale `tests/aot/_manifest.js`). No public runtime API changes.
+
 ## [0.12.2] - 2026-12-14
 
 ### Fixed

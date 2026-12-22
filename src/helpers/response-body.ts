@@ -42,9 +42,3 @@ export function toStreamOrBinaryBody( value: unknown ): BodyInit | undefined
 
     return undefined;
 }
-
-/** Bodies that must not go through JSON.stringify. */
-export function isBinaryOrStreamBody( value: unknown ): boolean
-{
-    return toStreamOrBinaryBody( value ) !== undefined;
-}

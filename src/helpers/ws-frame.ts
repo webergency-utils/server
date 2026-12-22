@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { MultiBuffer } from './multibuffer.js';
 
-export { MultiBuffer, MultiBuffer as SimpleMultibuffer };
+export { MultiBuffer };
 
 const IS_LITTLE_ENDIAN = new Uint8Array( new Uint32Array([ 1 ]).buffer )[0] === 1;
 

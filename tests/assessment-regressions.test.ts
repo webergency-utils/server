@@ -25,12 +25,12 @@ import { getContentType, readRawBody } from '../src/helpers/request-reader.js';
 import { mergeSecurityConfigs, generateSecurityHeaders } from '../src/helpers/security.js';
 import { NodeAdapter } from '../src/adapters/node-adapter.js';
 import ts from '../src/compiler/ts.js';
-import compilerPlugin, { createRegistry, discoverFromEntryPoint } from '../src/compiler/transformer.js';
+import compilerPlugin, { createRegistry } from '../src/compiler/transformer.js';
 import { SwaggerSpecGenerator } from '../src/compiler/swagger.js';
 import { DiagnosticReporter, DiagnosticCode } from '../src/compiler/diagnostics.js';
 import { resolveTokenFromType } from '../src/compiler/di-resolution.js';
 import { createBeforeTransformers } from '../src/compiler/emit-transformers.js';
-import { generateManifestCode, objectToExpression } from '../src/compiler/manifest.js';
+import { objectToExpression } from '../src/compiler/object-to-expression.js';
 import { unwrapSsePayloadType } from '../src/compiler/sse-types.js';
 import { classImplementsInterface, isStandaloneGuardClass } from '../src/compiler/decorator-config.js';
 import { upgradeQuery, isWsPayloadTooLarge } from '../src/adapters/ws-upgrade.js';
@@ -1957,22 +1957,7 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                 fs.rmSync( emitDir, { recursive : true, force : true });
             }
 
-            // 5. manifest: generateManifest __raw_code__ catch fallback, objectToExpression non-expression __raw_code__, and unsupported type throw
-            const manReg = createRegistry();
-            manReg.endpoints.push({
-                controller   : 'C',
-                methodName   : 'm',
-                httpMethod   : 'GET',
-                path         : '/m',
-                params       : [],
-                guards       : [],
-                interceptors : [],
-                reviver      : { __raw_code__ : 'a"b' },
-                meta         : {}
-            });
-            const manCode = generateManifestCode( manReg, new Map(), '/tmp/entry.ts' );
-            expect( manCode ).toContain( 'a\\' );
-
+            // 5. objectToExpression: unsupported type throw
             expect(() => objectToExpression( Symbol( 'bad' ))).toThrow( /Unsupported object type/ );
 
             // 6. sse-types: unwrapSsePayloadType fallback when checker.getTypeArguments throws
@@ -2122,13 +2107,6 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                     skipLibCheck           : true,
                     experimentalDecorators : true
                 });
-
-                // Discovery with duplicate provider & module names
-                const discReg = createRegistry();
-                const discRep = new DiagnosticReporter(() => {});
-                vi.spyOn( console, 'log' ).mockImplementation(() => {});
-                discoverFromEntryPoint( prog, fileA, discReg, discRep );
-                expect( discRep.errors.some( d => d.code === DiagnosticCode.DUPLICATE_CLASS )).toBe( true );
 
                 // Plugin transform: transform fileA twice (covers previous endpoints cleanup) and fileB with sink
                 const collectedDiags: ts.Diagnostic[] = [];

@@ -2,7 +2,7 @@ import ts from 'typescript';
 import { ProjectRegistry, createRegistry } from './registry.js';
 import { transformer } from './endpoint-analyzer.js';
 import { isRelevantSourceClass } from './decorator-config.js';
-import { objectToExpression } from './manifest.js';
+import { objectToExpression } from './object-to-expression.js';
 import { detachGeneratedExpression } from './detach-generated.js';
 import { DiagnosticReporter, DiagnosticSink } from './diagnostics.js';
 
@@ -668,7 +668,7 @@ function findInsertionIndex( statements: readonly ts.Statement[]): number
                 {
                     const text = decl.name.text;
 
-                    if( text !== 'validators' && text !== '__tcRuntime' && text !== '__withSer' && text !== '__registry' && !text.startsWith( '__val_' ) && !text.startsWith( '__parse_' ) && !text.startsWith( '__ser_' )) 
+                    if( text !== 'validators' && text !== '__tcRuntime' && text !== '__withSer' && !text.startsWith( '__val_' ) && !text.startsWith( '__parse_' ) && !text.startsWith( '__ser_' )) 
                     {
                         isPrependedVar = false;
                         break;

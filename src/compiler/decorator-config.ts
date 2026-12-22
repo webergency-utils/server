@@ -30,7 +30,7 @@ export const PARAM_DECORATORS: Record<string, string> = {
 };
 
 /**
- * Turn a decorator argument into the plain value the manifest should carry. Anything that
+ * Turn a decorator argument into the plain value the AOT metadata should carry. Anything that
  * is not a literal is printed back to source and emitted verbatim as `__raw_code__`.
  */
 export function parseExpression( expr: ts.Expression, sourceFile: ts.SourceFile ): any 
@@ -116,12 +116,6 @@ export function decoratorIdent( decorator: ts.Decorator ): ts.Expression
     const expr = decorator.expression;
 
     return ts.isCallExpression( expr ) ? expr.expression : expr;
-}
-
-/** Name of the decorator being applied, whether or not it is called. */
-export function decoratorName( decorator: ts.Decorator ): string
-{
-    return decoratorIdent( decorator ).getText();
 }
 
 /** Find the first decorator whose unwrapped identifier matches `name`. */

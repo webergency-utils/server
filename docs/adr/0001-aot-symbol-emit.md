@@ -23,7 +23,7 @@ Decorators are compile-time markers only. The AOT transformer (exposed as `@webe
 
 There is no sidecar manifest for normal builds and no process-global metadata store. Bootstrap fails fast if a declared controller host has no Symbol meta. Validators are deduplicated program-wide and emitted only into files that reference them.
 
-`compiler/manifest.ts` remains as a legacy path for older consumers; the plugin path supersedes it.
+The legacy `compiler/manifest.ts` and `compiler/discovery.ts` sidecar path has been removed; the `Symbol.for` plugin path is the sole emit format.
 
 ## Consequences
 

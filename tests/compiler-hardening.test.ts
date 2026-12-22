@@ -9,7 +9,6 @@ import { build as esbuild } from 'esbuild';
 import compilerPlugin, {
     SwaggerSpecGenerator,
     createRegistry,
-    generateManifestCode,
     transformer
 } from '../src/compiler/transformer.js';
 import type { SwaggerOptions } from '../src/compiler/transformer.js';
@@ -496,19 +495,6 @@ describe( 'Compiler Hardening, Register, Swagger & Packaging', () =>
 
             expect( res.status ).toBe( 200 );
             expect( await res.json()).toEqual({ title : 'Book', qty : 3, hasValidators : true });
-        });
-
-        it( 'should emit single targeted subpath in generateManifestCode when only one runtime domain is used', () =>
-        {
-            const registry = createRegistry();
-            registry.parsers.set( 'onlyparse_strip_json', ts.factory.createIdentifier( '(__tcRuntime.parseJson)' ));
-
-            const code = generateManifestCode( registry, new Map(), path.join( ROOT_DIR, '_manifest.js' ));
-
-            expect( code ).toContain( "import * as __tcRuntime from '@webergency-utils/typechecker/runtime/parse';" );
-            expect( code ).not.toContain( '@webergency-utils/typechecker/runtime/validators' );
-            expect( code ).not.toContain( '@webergency-utils/typechecker/runtime/serialize' );
-            expect( code ).not.toContain( "'@webergency-utils/typechecker/runtime'" );
         });
     });
 

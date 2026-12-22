@@ -5,8 +5,6 @@ import { PeerCert } from './types.js';
 import { SecurityOptions } from '../decorators.js';
 import
 {
-    DEFAULT_MAX_BODY_BYTES,
-    DEFAULT_MAX_BODY_SIZE,
     decodeBodyText,
     getContentType,
     getContentTypeCharset,
@@ -28,8 +26,6 @@ import { parseAnyJson, parseAnyQuery, type Reviver } from '../helpers/reviver.js
 import
 {
     cleanupUploadedFiles,
-    DEFAULT_MAX_FILE_BYTES,
-    DEFAULT_MAX_FIELD_BYTES,
     mergeFileConfigs,
     processMultipartUpload,
     resolveMultipartTotalLimit,

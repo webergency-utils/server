@@ -912,9 +912,8 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                         else if( !existingCtrl )
                         {
                             registry.controllers.set( controllerName, {
-                                path       : sourceFile.fileName,
-                                injections : new Map(),
-                                scope      : controllerOpts.scope
+                                path  : sourceFile.fileName,
+                                scope : controllerOpts.scope
                             });
                         }
                         else if( controllerOpts.scope !== undefined )
@@ -938,9 +937,6 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                         const classReviver = classMeta.revivers.length > 0
                             ? classMeta.revivers[classMeta.revivers.length - 1]
                             : undefined;
-
-                        // Scan for property injections AFTER decorators have registered their classes
-                        collector.scanInjections( statement, controllerName );
 
                         const type = checker.getTypeAtLocation( statement );
 

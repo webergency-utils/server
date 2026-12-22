@@ -21,30 +21,28 @@ export type ModuleGraphInfo =
     };
 
 export interface ProjectRegistry {
-    controllers       : Map<string, { path : string, injections : Map<string, string>, scope? : number }>
-    providers         : Map<string, { path : string, scope? : number }>
-    modules           : Map<string, ModuleGraphInfo>
-    guards            : Map<string, { path : string, params? : any[], isAsync? : boolean }>
-    interceptors      : Map<string, { path : string }>
-    endpoints         : any[]
-    validators        : Map<string, ts.Expression>
-    parsers           : Map<string, ts.Expression>
-    serializers       : Map<string, ts.Expression>
-    externalManifests : Set<string>
+    controllers  : Map<string, { path : string, scope? : number }>
+    providers    : Map<string, { path : string, scope? : number }>
+    modules      : Map<string, ModuleGraphInfo>
+    guards       : Map<string, { path : string, params? : any[], isAsync? : boolean }>
+    interceptors : Map<string, { path : string }>
+    endpoints    : any[]
+    validators   : Map<string, ts.Expression>
+    parsers      : Map<string, ts.Expression>
+    serializers  : Map<string, ts.Expression>
 }
 
 export function createRegistry(): ProjectRegistry 
 {
     return {
-        controllers       : new Map(),
-        providers         : new Map(),
-        modules           : new Map(),
-        guards            : new Map(),
-        interceptors      : new Map(),
-        endpoints         : [],
-        validators        : new Map(),
-        parsers           : new Map(),
-        serializers       : new Map(),
-        externalManifests : new Set()
+        controllers  : new Map(),
+        providers    : new Map(),
+        modules      : new Map(),
+        guards       : new Map(),
+        interceptors : new Map(),
+        endpoints    : [],
+        validators   : new Map(),
+        parsers      : new Map(),
+        serializers  : new Map()
     };
 }
