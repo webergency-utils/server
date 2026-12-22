@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { isTs7 } from '@webergency-utils/typechecker/ts-compat';
 
 const root = path.resolve( path.dirname( fileURLToPath( import.meta.url )), '..' );
 const require = createRequire( import.meta.url );
@@ -17,16 +18,19 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
         'dist/index.js',
         'dist/index.cjs',
         'dist/index.d.ts',
-        // tsup v9's internal dts bundler requires TS 5/6 classic APIs (`--no-dts` is used under TS 7.1 CI).
-        ...( isTs7 ? [] : [ 'dist/index.d.cts' ]),
+        'dist/index.d.cts',
         'dist/compiler/transformer.js',
         'dist/compiler/transformer.cjs',
         'dist/compiler/transformer.d.ts',
-        ...( isTs7 ? [] : [ 'dist/compiler/transformer.d.cts' ]),
+        'dist/compiler/transformer.d.cts',
         'dist/compiler/register.js',
         'dist/compiler/register.cjs',
+        'dist/compiler/register.d.ts',
+        'dist/compiler/register.d.cts',
         'dist/compiler/cli.js',
-        'dist/compiler/cli.cjs'
+        'dist/compiler/cli.cjs',
+        'dist/compiler/cli.d.ts',
+        'dist/compiler/cli.d.cts'
     ];
 
     it( 'emits ESM (.js) and CJS (.cjs) artifacts for public entry points', () =>
@@ -76,5 +80,89 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
 
         expect( esm.Server.name ).toBe( cjs.Server.name );
         expect( Object.keys( esm ).sort()).toEqual( Object.keys( cjs ).sort());
+    });
+
+    it( 'typechecks both CJS and ESM consumers under NodeNext', () =>
+    {
+        const tmpDir = fs.mkdtempSync( path.join( os.tmpdir(), 'webergency-server-nodenext-' ));
+
+        try
+        {
+            const scopeDir = path.join( tmpDir, 'node_modules', '@webergency-utils' );
+            fs.mkdirSync( scopeDir, { recursive : true });
+            fs.symlinkSync( root, path.join( scopeDir, 'server' ), 'dir' );
+            fs.symlinkSync(
+                path.join( root, 'node_modules', '@webergency-utils', 'typechecker' ),
+                path.join( scopeDir, 'typechecker' ),
+                'dir'
+            );
+            fs.symlinkSync(
+                path.join( root, 'node_modules', '@types' ),
+                path.join( tmpDir, 'node_modules', '@types' ),
+                'dir'
+            );
+
+            fs.writeFileSync(
+                path.join( tmpDir, 'tsconfig.json' ),
+                JSON.stringify({
+                    compilerOptions :
+                    {
+                        target           : 'ES2022',
+                        module           : 'NodeNext',
+                        moduleResolution : 'NodeNext',
+                        strict           : true,
+                        noEmit           : true,
+                        skipLibCheck     : false,
+                        types            : [ 'node' ]
+                    },
+                    include : [ 'consumer-cjs.cts', 'consumer-esm.mts' ]
+                }, null, 4 )
+            );
+
+            fs.writeFileSync(
+                path.join( tmpDir, 'consumer-cjs.cts' ),
+                [
+                    "import server = require( '@webergency-utils/server' );",
+                    "import transformer = require( '@webergency-utils/server/transformer' );",
+                    "import register = require( '@webergency-utils/server/register' );",
+                    'const instance: server.Server = new server.Server({ port: 0 });',
+                    'const reqTypeCheck: server.EndpointRequest | null = null;',
+                    'const registry: transformer.ProjectRegistry = transformer.createRegistry();',
+                    'const plugin: typeof transformer.default = transformer.default;',
+                    'const hooksInstalled: boolean = register.installRegisterHooks();',
+                    'const fmt: server.FormatValidator = ( v: unknown ) => typeof v === "string";',
+                    'server.registerFormat( "custom-test", fmt );',
+                    'void instance; void reqTypeCheck; void registry; void plugin; void hooksInstalled;'
+                ].join( '\n' )
+            );
+
+            fs.writeFileSync(
+                path.join( tmpDir, 'consumer-esm.mts' ),
+                [
+                    "import { Server, registerFormat, type EndpointRequest, type FormatValidator } from '@webergency-utils/server';",
+                    "import plugin, { createRegistry, type ProjectRegistry } from '@webergency-utils/server/transformer';",
+                    "import { installRegisterHooks } from '@webergency-utils/server/register';",
+                    'const instance: Server = new Server({ port: 0 });',
+                    'const reqTypeCheck: EndpointRequest | null = null;',
+                    'const registry: ProjectRegistry = createRegistry();',
+                    'const hooksInstalled: boolean = installRegisterHooks();',
+                    'const fmt: FormatValidator = ( v: unknown ) => typeof v === "string";',
+                    'registerFormat( "custom-test", fmt );',
+                    'void instance; void reqTypeCheck; void registry; void plugin; void hooksInstalled;'
+                ].join( '\n' )
+            );
+
+            const tscBin = path.join( root, 'node_modules', 'typescript', 'bin', 'tsc' );
+            const result = spawnSync( process.execPath, [ tscBin, '-p', tmpDir ], {
+                cwd      : tmpDir,
+                encoding : 'utf8'
+            });
+
+            expect( result.status, `${result.stdout}\n${result.stderr}` ).toBe( 0 );
+        }
+        finally
+        {
+            fs.rmSync( tmpDir, { recursive : true, force : true });
+        }
     });
 });

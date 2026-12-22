@@ -11,11 +11,10 @@ import {
     isNamedImports,
     isNamespaceImport,
     isOmittedExpression,
-    isPropertyAccessExpression,
-    isStringLiteral,
     isTypeAliasDeclaration,
     isVariableStatement
 } from '@webergency-utils/typechecker/ts-compat';
+import { createRuntimeImportRewriter, isCommonJsEmit } from '@webergency-utils/typechecker/transformer';
 import { getProgramCacheKey, getProgramChecker } from './compat.js';
 import { ProjectRegistry, createRegistry } from './registry.js';
 import { transformer } from './endpoint-analyzer.js';
@@ -157,168 +156,37 @@ function hasAnyNeeded( needed: NeededEmitLocals ): boolean
     return needed.validators.size > 0 || needed.parsers.size > 0 || needed.serializers.size > 0 || needed.hasBranchSerializers;
 }
 
-const TC_RUNTIME_VALIDATORS = '@webergency-utils/typechecker/runtime/validators';
-const TC_RUNTIME_PARSE      = '@webergency-utils/typechecker/runtime/parse';
-const TC_RUNTIME_SERIALIZE  = '@webergency-utils/typechecker/runtime/serialize';
-
-const VALIDATOR_ONLY_RUNTIME_PROPS = new Set([
-    'hasOnlyAllowedKeys',
-    'hasUniqueItems',
-    'isFormatValid',
-    'isMaxDateValid',
-    'isMinDateValid',
-    'isMultipleOfValid'
-]);
-
-function expressionsNeedValidatorRuntime( registry: ProjectRegistry, needed: NeededEmitLocals ): boolean
+/**
+ * Emit locals are file-local `const __val_` / `__parse_` / `__ser_<hash>`, so direct
+ * tree-shakeable runtime imports (or CJS-safe namespace + destructuring) come first.
+ */
+function emitLocalPrepends(
+    registry   : ProjectRegistry,
+    needed     : NeededEmitLocals,
+    existing   : readonly any[],
+    cjsCompat  : boolean
+): any[]
 {
-    if( needed.validators.size > 0 ){ return true }
+    if( !hasAnyNeeded( needed )) { return [] }
 
-    let found = false;
+    const takenNames = new Set<string>();
 
-    const visit = ( node: any ) =>
-    {
-        if( found ){ return }
+    for( const hash of needed.validators ) { takenNames.add( `__val_${hash}` ) }
 
-        if(
-            isPropertyAccessExpression( node )
-            && isIdentifier( node.expression )
-            && node.expression.text === '__tcRuntime'
-            && VALIDATOR_ONLY_RUNTIME_PROPS.has( node.name.text )
-        )
-        {
-            found = true;
+    for( const hash of needed.parsers ) { takenNames.add( `__parse_${hash}` ) }
 
-            return;
-        }
+    for( const hash of needed.serializers ) { takenNames.add( `__ser_${hash}` ) }
 
-        forEachChild( node, visit );
-    };
+    if( needed.hasBranchSerializers ) { takenNames.add( '__withSer' ) }
 
-    for( const hash of needed.parsers )
-    {
-        const expr = registry.parsers.get( hash );
-
-        if( expr ){ visit( expr ) }
-
-        if( found ){ return true }
-    }
-
-    for( const hash of needed.serializers )
-    {
-        const expr = registry.serializers.get( hash );
-
-        if( expr ){ visit( expr ) }
-
-        if( found ){ return true }
-    }
-
-    return false;
-}
-
-function createNamespaceImport( ident: string, moduleName: string ): any
-{
-    return factory.createImportDeclaration(
-        undefined,
-        factory.createImportClause(
-            false,
-            undefined,
-            factory.createNamespaceImport( factory.createIdentifier( ident ))
-        ),
-        factory.createStringLiteral( moduleName ),
-        undefined
-    );
-}
-
-/** Emit locals are file-local `const __val_` / `__parse_` / `__ser_<hash>`, so imports come first. */
-function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals, existing: readonly any[]): any[]
-{
-    const prepends: any[] = [];
-
-    if( !hasAnyNeeded( needed )) { return prepends }
-
-    const needsValidatorsMod = expressionsNeedValidatorRuntime( registry, needed );
-    const needsParseMod = needed.parsers.size > 0;
-    const needsSerializeMod = needed.serializers.size > 0;
-    const activeMods: Array<{ ident : string, module : string }> = [];
-
-    if( needsValidatorsMod ){ activeMods.push({ ident : '__tcValidators', module : TC_RUNTIME_VALIDATORS }) }
-
-    if( needsParseMod ){ activeMods.push({ ident : '__tcParse', module : TC_RUNTIME_PARSE }) }
-
-    if( needsSerializeMod ){ activeMods.push({ ident : '__tcSerialize', module : TC_RUNTIME_SERIALIZE }) }
-
-    let validatorsSourceIdent = '__tcRuntime';
-
-    if( activeMods.length > 0 && !hasVariableDeclaration( existing, '__tcRuntime' ))
-    {
-        if( activeMods.length === 1 )
-        {
-            const only = activeMods[0];
-
-            if( !hasNamespaceImport( existing, '__tcRuntime', only.module ))
-            {
-                prepends.push( createNamespaceImport( '__tcRuntime', only.module ));
-            }
-        }
-        else
-        {
-            for( const mod of activeMods )
-            {
-                if( !hasNamespaceImport( existing, mod.ident, mod.module ))
-                {
-                    prepends.push( createNamespaceImport( mod.ident, mod.module ));
-                }
-            }
-
-            prepends.push(
-                factory.createVariableStatement(
-                    undefined,
-                    factory.createVariableDeclarationList([
-                        factory.createVariableDeclaration(
-                            factory.createIdentifier( '__tcRuntime' ),
-                            undefined,
-                            undefined,
-                            factory.createObjectLiteralExpression(
-                                activeMods.map( mod => factory.createSpreadAssignment( factory.createIdentifier( mod.ident ))),
-                                false
-                            )
-                        )
-                    ], NodeFlags.Const )
-                )
-            );
-
-            if( needsValidatorsMod )
-            {
-                validatorsSourceIdent = '__tcValidators';
-            }
-        }
-    }
-
-    if( needed.validators.size > 0 && !hasVariableDeclaration( existing, 'validators' ) && !hasVariableDeclaration( prepends, 'validators' ))
-    {
-        prepends.push(
-            factory.createVariableStatement(
-                undefined,
-                factory.createVariableDeclarationList([
-                    factory.createVariableDeclaration(
-                        factory.createIdentifier( 'validators' ),
-                        undefined,
-                        undefined,
-                        factory.createPropertyAccessExpression(
-                            factory.createIdentifier( validatorsSourceIdent ),
-                            'validators'
-                        )
-                    )
-                ], NodeFlags.Const )
-            )
-        );
-    }
+    const rewriter = createRuntimeImportRewriter( existing, takenNames );
+    const localDecls: any[] = [];
 
     const emitMap = (
         map     : Map<string, any>,
         hashes  : Set<string>,
-        prefix  : string
+        prefix  : string,
+        rewrite : ( expr: any ) => any
     ) =>
     {
         for( const [ hash, expr ] of map.entries())
@@ -326,9 +194,9 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
             if( !hashes.has( hash )) { continue }
             const name = `${prefix}${hash}`;
 
-            if( !hasVariableDeclaration( existing, name ) && !hasVariableDeclaration( prepends, name ))
+            if( !hasVariableDeclaration( existing, name ) && !hasVariableDeclaration( localDecls, name ))
             {
-                prepends.push(
+                localDecls.push(
                     factory.createVariableStatement(
                         undefined,
                         factory.createVariableDeclarationList([
@@ -336,7 +204,7 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
                                 factory.createIdentifier( name ),
                                 undefined,
                                 undefined,
-                                detachGeneratedExpression( expr )
+                                rewrite( detachGeneratedExpression( expr ))
                             )
                         ], NodeFlags.Const )
                     )
@@ -345,16 +213,18 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
         }
     };
 
-    emitMap( registry.validators, needed.validators, '__val_' );
-    emitMap( registry.parsers, needed.parsers, '__parse_' );
-    emitMap( registry.serializers, needed.serializers, '__ser_' );
+    emitMap( registry.validators, needed.validators, '__val_', ( expr ) => rewriter.rewriteValidator( expr ));
+    emitMap( registry.parsers, needed.parsers, '__parse_', ( expr ) => rewriter.rewriteRuntime( expr, 'parse' ));
+    emitMap( registry.serializers, needed.serializers, '__ser_', ( expr ) => rewriter.rewriteRuntime( expr, 'serialize' ));
 
-    if( needed.hasBranchSerializers && !hasVariableDeclaration( existing, '__withSer' ) && !hasVariableDeclaration( prepends, '__withSer' ))
+    if( needed.hasBranchSerializers && !hasVariableDeclaration( existing, '__withSer' ) && !hasVariableDeclaration( localDecls, '__withSer' ))
     {
-        prepends.push( createWithSerStatement());
+        localDecls.push( createWithSerStatement());
     }
 
-    return prepends;
+    const { imports, locals } = rewriter.buildImports( cjsCompat );
+
+    return [ ...imports, ...locals, ...localDecls ];
 }
 
 function createWithSerStatement(): any
@@ -636,7 +506,8 @@ export default function compilerPlugin( program: any, pluginConfig?: unknown, ex
 
             // 3. Emit Symbol.for AOT meta on classes (no process-global registry)
             const needed = neededEmitLocals( fileEndpoints, registry, sourceFile.fileName );
-            const prepends = emitLocalPrepends( registry, needed, transformedSourceFile.statements );
+            const cjsCompat = isCommonJsEmit( sourceFile, program );
+            const prepends = emitLocalPrepends( registry, needed, transformedSourceFile.statements, cjsCompat );
             const appends = metadataAppends( registry, sourceFile.fileName, fileEndpoints );
 
             const mergedStatements = [...prepends, ...transformedSourceFile.statements];
@@ -685,9 +556,19 @@ function findInsertionIndex( statements: readonly any[]): number
             {
                 if( isIdentifier( decl.name )) 
                 {
-                    const text = decl.name.text;
+                    if( !isHoistedIdentName( decl.name.text )) 
+                    {
+                        isPrependedVar = false;
+                        break;
+                    }
+                }
+                else if( decl.name.kind === SyntaxKind.ObjectBindingPattern && decl.name.elements.length > 0 )
+                {
+                    const allTcBindings = decl.name.elements.every(
+                        ( el: any ) => !isOmittedExpression( el ) && isIdentifier( el.name ) && el.name.text.startsWith( '__tc_' )
+                    );
 
-                    if( text !== 'validators' && text !== '__tcRuntime' && text !== '__withSer' && !text.startsWith( '__val_' ) && !text.startsWith( '__parse_' ) && !text.startsWith( '__ser_' )) 
+                    if( !allTcBindings )
                     {
                         isPrependedVar = false;
                         break;
@@ -710,6 +591,18 @@ function findInsertionIndex( statements: readonly any[]): number
     }
 
     return statements.length;
+}
+
+function isHoistedIdentName( text: string ): boolean
+{
+    return (
+        text === '__withSer'
+        || text.startsWith( '__val_' )
+        || text.startsWith( '__parse_' )
+        || text.startsWith( '__ser_' )
+        || text.startsWith( '__tc_' )
+        || text.startsWith( '__tcMod_' )
+    );
 }
 
 function bindingPatternHasName( pattern: any, name: string ): boolean
@@ -778,27 +671,6 @@ function hasVariableDeclaration( statements: readonly any[], name: string ): boo
             }
         }
         else if(( isFunctionDeclaration( statement ) || isClassDeclaration( statement )) && statement.name?.text === name )
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-function hasNamespaceImport( statements: readonly any[], name: string, moduleName: string ): boolean
-{
-    for( const statement of statements )
-    {
-        if( !isImportDeclaration( statement )){ continue }
-
-        if( !isStringLiteral( statement.moduleSpecifier )){ continue }
-
-        if( statement.moduleSpecifier.text !== moduleName ){ continue }
-
-        const bindings = statement.importClause?.namedBindings;
-
-        if( bindings && isNamespaceImport( bindings ) && bindings.name.text === name )
         {
             return true;
         }

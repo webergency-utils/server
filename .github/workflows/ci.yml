@@ -100,14 +100,7 @@ jobs:
           node -p "'Installed TypeScript ' + require('./node_modules/typescript/package.json').version"
 
       - name: Build package (TypeScript ${{ matrix.typescript-version }})
-        run: |
-          if [ "${{ matrix.typescript-version }}" = "7.1" ]; then
-            # tsup v9's internal dts bundler calls classic ts.parseJsonConfigFileContent (TS 5/6 only).
-            # webergency-tsc emits ESM + .d.ts natively on TS 7.1, and tsup emits CJS bundles.
-            npm run clean && npm run build:esm && npx tsup --no-dts
-          else
-            npm run build
-          fi
+        run: npm run build
 
       - name: Run tests (TypeScript ${{ matrix.typescript-version }})
         run: npx vitest run

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-22
+
+### Changed
+- Upgraded `@webergency-utils/typechecker` dependency to `^0.14.0`.
+- Replaced `import * as __tcRuntime` / `const validators = __tcRuntime.validators` AOT emits in `src/compiler/plugin.ts` with direct tree-shakeable named imports via `createRuntimeImportRewriter` / `isCommonJsEmit` from `@webergency-utils/typechecker/transformer` (with CJS-safe namespace + destructuring on CommonJS emits and collision avoidance). Unused validators are now shaken out by bundlers such as esbuild.
+- Emitted `.d.cts` declarations natively from `webergency-tsc`'s `dist/**/*.d.ts` output via `scripts/emit-dcts.mjs` (invoked from `tsup.config.ts` `onSuccess` with `dts: false`), eliminating the `tsup --no-dts` workaround on TypeScript 7.1+ so both TS 6 and TS 7.1 CI run plain `npm run build` and verify `NodeNext` CJS/ESM consumer typechecking.
+
 ## [0.13.0] - 2026-12-22
 
 ### Added

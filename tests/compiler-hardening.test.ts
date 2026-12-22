@@ -342,9 +342,12 @@ describe( 'Compiler Hardening, Register, Swagger & Packaging', () =>
             const { outputs } = compileSources({ [fileName] : source });
             const out = outputs[fileName];
 
-            // @Headers emits from:'headers' parser and strip mode
+            // @Headers emits from: 'headers' parser and strip mode via direct named import
             expect( out ).toMatch( /source:\s*"Headers"[\s\S]{0,200}?parser:\s*__parse_[0-9a-f]+_strip_headers/ );
-            expect( out ).toContain( '__tcRuntime.parseHeaders' );
+            expect( out ).toMatch( /import\s*\{[^}]*\bparseHeaders\s+as\s+__tc_parseHeaders\b[^}]*\}\s*from\s*["']@webergency-utils\/typechecker\/runtime\/parse["']/ );
+            expect( out ).toContain( '__tc_parseHeaders(' );
+            expect( out ).not.toContain( 'import * as __tcRuntime' );
+            expect( out ).not.toMatch( /\bconst\s+validators\s*=/ );
 
             // @Cookies emits strip mode
             expect( out ).toMatch( /source:\s*"Cookies"[\s\S]{0,160}?mode:\s*"strip"/ );

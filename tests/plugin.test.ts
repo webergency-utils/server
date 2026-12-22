@@ -9,7 +9,9 @@ import {
     withCompatProgram
 } from './helpers/compiler.js';
 import { flattenDiagnosticMessage } from '../src/compiler/compat.js';
+import { build as esbuild } from 'esbuild';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import compilerPlugin from '../src/compiler/transformer.js';
 
@@ -120,10 +122,14 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
         const compiled = compileAndTransform( code );
 
         expect( compiled ).toContain( 'Symbol.for("webergency.server.controller")' );
-        expect( compiled ).toContain( 'import * as __tcValidators from "@webergency-utils/typechecker/runtime/validators"' );
-        expect( compiled ).toContain( 'import * as __tcParse from "@webergency-utils/typechecker/runtime/parse"' );
-        expect( compiled ).toContain( 'import * as __tcSerialize from "@webergency-utils/typechecker/runtime/serialize"' );
-        expect( compiled ).toContain( 'const validators = __tcValidators.validators' );
+        expect( compiled ).toMatch( /import\s*\{[^}]*\bas\s+__tc_[^}]*\}\s*from\s*["']@webergency-utils\/typechecker\/runtime\/validators["']/ );
+        expect( compiled ).toMatch( /import\s*\{[^}]*\bas\s+__tc_[^}]*\}\s*from\s*["']@webergency-utils\/typechecker\/runtime\/parse["']/ );
+        expect( compiled ).toMatch( /import\s*\{[^}]*\bas\s+__tc_[^}]*\}\s*from\s*["']@webergency-utils\/typechecker\/runtime\/serialize["']/ );
+        expect( compiled ).not.toContain( 'import * as __tcRuntime' );
+        expect( compiled ).not.toContain( 'import * as __tcValidators' );
+        expect( compiled ).not.toContain( 'import * as __tcParse' );
+        expect( compiled ).not.toContain( 'import * as __tcSerialize' );
+        expect( compiled ).not.toMatch( /\bconst\s+validators\s*=/ );
         expect( compiled ).not.toContain( '"@webergency-utils/typechecker/runtime"' );
         expect( compiled ).not.toContain( '__WEBERGENCY_TYPECHECKER_VALIDATORS__' );
         expect( compiled ).toContain( 'const __val_' );
@@ -661,7 +667,8 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
         expect( compiled ).toContain( 'source: "Header"' );
         expect( compiled ).toContain( 'name: "x-api-key"' );
         expect( compiled ).toContain( 'const __parse_' );
-        expect( compiled ).toContain( 'import * as __tcRuntime from "@webergency-utils/typechecker/runtime/parse"' );
+        expect( compiled ).toMatch( /import\s*\{[^}]*\bas\s+__tc_[^}]*\}\s*from\s*["']@webergency-utils\/typechecker\/runtime\/parse["']/ );
+        expect( compiled ).not.toContain( 'import * as __tcRuntime' );
     });
 
     it( 'should emit module graph as identifier refs and injectable scope', () =>
@@ -1006,6 +1013,121 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
         expect( compiled ).toMatch( /methodName:\s*"upload"[\s\S]*files:\s*\{\s*dest:\s*"\/uploads",\s*maxFileSize:\s*"10mb",\s*fields:\s*\{\s*avatar:\s*\{\s*dest:\s*undefined,\s*maxFileSize:\s*"2mb"\s*\}\s*\}\s*\}/ );
         // Assert — reset endpoint sets returnTypeMode to 'relaxed', disables cors (false), resets security to {}, resets files to {}, and opts out of reviver (null)
         expect( compiled ).toMatch( /methodName:\s*"reset"[\s\S]*returnTypeMode:\s*"relaxed"[\s\S]*cors:\s*false[\s\S]*security:\s*\{\}[\s\S]*files:\s*\{\}[\s\S]*reviver:\s*null/ );
+    });
+
+    it( 'should emit CJS-safe namespace + destructured locals and keep Symbol.for metadata after the class', () =>
+    {
+        const tempFile = path.resolve( './temp_test_cjs_controller.cts' );
+        fs.writeFileSync( tempFile, `
+            import { Controller, Get, Param } from './src/index.js';
+
+            @Controller('/cjs')
+            export class CjsController
+            {
+                @Get('/:id')
+                getOne( @Param('id') id: string ): { id : string }
+                {
+                    return { id };
+                }
+            }
+        ` );
+
+        try
+        {
+            const compiled = withCompatProgram([tempFile], {
+                target                 : ScriptTarget.ES2022,
+                module                 : ModuleKind.CommonJS,
+                moduleResolution       : ModuleResolutionKind.Node10,
+                skipLibCheck           : true,
+                experimentalDecorators : true
+            }, ( compatProgram, session ) =>
+            {
+                const sourceFile = compatProgram.getSourceFile( tempFile );
+
+                if( !sourceFile ) { throw new Error( 'Could not load source file' ) }
+
+                return transformAndPrint( session, sourceFile, [ compilerPlugin( compatProgram ) ]);
+            });
+
+            expect( compiled ).toMatch( /import \* as __tcMod_[a-zA-Z0-9_]+ from ["']@webergency-utils\/typechecker\/runtime\/validators["']/ );
+            expect( compiled ).toMatch( /const\s*\{[^}]*:\s*__tc_[^}]*\}\s*=\s*__tcMod_/ );
+            expect( compiled ).not.toContain( 'import * as __tcRuntime' );
+            expect( compiled ).not.toMatch( /\bconst\s+validators\s*=/ );
+
+            const classIdx = compiled.indexOf( 'export class CjsController' );
+            const metaIdx = compiled.indexOf( 'CjsController[Symbol.for("webergency.server.controller")]' );
+            expect( classIdx ).toBeGreaterThanOrEqual( 0 );
+            expect( metaIdx ).toBeGreaterThan( classIdx );
+        }
+        finally
+        {
+            if( fs.existsSync( tempFile )) { fs.unlinkSync( tempFile ) }
+        }
+    });
+
+    it( 'should allow esbuild to tree-shake unused validators out of a compiled controller bundle', async () =>
+    {
+        const code = `
+            import { Controller, Post, Body } from './src/index.js';
+
+            export interface SimpleDto
+            {
+                name : string
+            }
+
+            @Controller('/shake')
+            export class ShakeController
+            {
+                @Post()
+                create( @Body('strip') dto: SimpleDto ): SimpleDto
+                {
+                    return { name : dto.name };
+                }
+            }
+        `;
+
+        const compiled = compileAndTransform( code );
+        const tmpDir = fs.mkdtempSync( path.join( os.tmpdir(), 'webergency-treeshake-' ));
+        const entryFile = path.join( tmpDir, 'entry.ts' );
+
+        try
+        {
+            const decStub = path.resolve( './src/index.ts' );
+            const rewritten = compiled.replace( "'./src/index.js'", JSON.stringify( decStub ));
+            fs.writeFileSync( entryFile, rewritten );
+
+            const result = await esbuild({
+                entryPoints : [ entryFile ],
+                bundle      : true,
+                write       : false,
+                format      : 'esm',
+                platform    : 'node',
+                treeShaking : true,
+                minify      : false,
+                external    : [ decStub ],
+                nodePaths   : [ path.resolve( 'node_modules' )],
+                tsconfigRaw : { compilerOptions : { experimentalDecorators : true } },
+                logLevel    : 'silent'
+            });
+
+            const bundled = result.outputFiles[0].text;
+
+            // Used validator is retained
+            expect( bundled ).toContain( 'vString' );
+
+            // Unused validator exports & barrel object are shaken out
+            expect( bundled ).not.toContain( 'function vBigInt' );
+            expect( bundled ).not.toContain( 'function vRegExp' );
+            expect( bundled ).not.toContain( 'function vMap' );
+            expect( bundled ).not.toContain( 'function vSet' );
+            expect( bundled ).not.toContain( 'function vUrlInstance' );
+            expect( bundled ).not.toContain( 'function vUniqueItems' );
+            expect( bundled ).not.toMatch( /\bvar\s+validators\s*=/ );
+        }
+        finally
+        {
+            fs.rmSync( tmpDir, { recursive : true, force : true });
+        }
     });
 });
 
