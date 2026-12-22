@@ -1006,7 +1006,7 @@ describe( 'Actual AOT Integration Test', () =>
         it( 'should throw compile error if @Peer is called with parentheses', async () => 
         {
             const { transformer, createRegistry } = await import( '../../src/compiler/transformer.js' );
-            const ts = ( await import( '../../src/compiler/ts.js' )).default;
+            const { ModuleKind, ModuleResolutionKind, ScriptTarget, withCompatProgram } = await import( '../helpers/compiler.js' );
             const fs = await import( 'fs' );
             const path = await import( 'path' );
 
@@ -1024,24 +1024,26 @@ describe( 'Actual AOT Integration Test', () =>
 
             const serverRoot = path.resolve( __dirname, '../../src/index.ts' );
             const registry = createRegistry();
-            const program = ts.createProgram([serverRoot, tempFilePath], {
-                experimentalDecorators : true,
-                target                 : ts.ScriptTarget.ES2022,
-                module                 : ts.ModuleKind.NodeNext,
-                moduleResolution       : ts.ModuleResolutionKind.NodeNext,
-                skipLibCheck           : true
-            });
-
-            const sourceFile = program.getSourceFile( tempFilePath );
-            const runTransform = () => 
-            {
-                const compileTransformer = transformer( program, registry )({} as any );
-                compileTransformer( sourceFile! );
-            };
 
             try 
             {
-                expect( runTransform ).toThrow( /Decorator "@Peer" must not be called with parentheses/ );
+                withCompatProgram([serverRoot, tempFilePath], {
+                    experimentalDecorators : true,
+                    target                 : ScriptTarget.ES2022,
+                    module                 : ModuleKind.NodeNext,
+                    moduleResolution       : ModuleResolutionKind.NodeNext,
+                    skipLibCheck           : true
+                }, ( compatProgram ) =>
+                {
+                    const sourceFile = compatProgram.getSourceFile( tempFilePath );
+                    const runTransform = () => 
+                    {
+                        const compileTransformer = transformer( compatProgram, registry )({} as any );
+                        compileTransformer( sourceFile! );
+                    };
+
+                    expect( runTransform ).toThrow( /Decorator "@Peer" must not be called with parentheses/ );
+                });
             }
             finally 
             {
@@ -1055,7 +1057,7 @@ describe( 'Actual AOT Integration Test', () =>
         it( 'should throw compile error if @Seo method returns a non-SeoForward type', async () =>
         {
             const { transformer, createRegistry } = await import( '../../src/compiler/transformer.js' );
-            const ts = ( await import( '../../src/compiler/ts.js' )).default;
+            const { ModuleKind, ModuleResolutionKind, ScriptTarget, withCompatProgram } = await import( '../helpers/compiler.js' );
             const fsMod = await import( 'fs' );
             const pathMod = await import( 'path' );
 
@@ -1074,24 +1076,26 @@ describe( 'Actual AOT Integration Test', () =>
 
             const serverRoot = pathMod.resolve( __dirname, '../../src/index.ts' );
             const registry = createRegistry();
-            const program = ts.createProgram([ serverRoot, tempFilePath ], {
-                experimentalDecorators : true,
-                target                 : ts.ScriptTarget.ES2022,
-                module                 : ts.ModuleKind.NodeNext,
-                moduleResolution       : ts.ModuleResolutionKind.NodeNext,
-                skipLibCheck           : true
-            });
-
-            const sourceFile = program.getSourceFile( tempFilePath );
-            const runTransform = () =>
-            {
-                const compileTransformer = transformer( program, registry )({} as any );
-                compileTransformer( sourceFile! );
-            };
 
             try
             {
-                expect( runTransform ).toThrow( /@Seo must return SeoForward \| void/ );
+                withCompatProgram([ serverRoot, tempFilePath ], {
+                    experimentalDecorators : true,
+                    target                 : ScriptTarget.ES2022,
+                    module                 : ModuleKind.NodeNext,
+                    moduleResolution       : ModuleResolutionKind.NodeNext,
+                    skipLibCheck           : true
+                }, ( compatProgram ) =>
+                {
+                    const sourceFile = compatProgram.getSourceFile( tempFilePath );
+                    const runTransform = () =>
+                    {
+                        const compileTransformer = transformer( compatProgram, registry )({} as any );
+                        compileTransformer( sourceFile! );
+                    };
+
+                    expect( runTransform ).toThrow( /@Seo must return SeoForward \| void/ );
+                });
             }
             finally
             {

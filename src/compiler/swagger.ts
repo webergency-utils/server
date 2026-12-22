@@ -1,4 +1,15 @@
-import ts from 'typescript';
+import {
+    TypeFlags,
+    forEachChild,
+    getNodeText,
+    getSourceFileOfNode,
+    getTypeAtLocation,
+    getTypeFlags,
+    isClassDeclaration,
+    isMethodDeclaration,
+    typeToString
+} from '@webergency-utils/typechecker/ts-compat';
+import { getProgramChecker } from './compat.js';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { buildJsonSchema } from '@webergency-utils/typechecker/transformer';
@@ -137,20 +148,20 @@ export function toOpenApiPath( rawPath: string ): string
 }
 
 function findControllerMethod(
-    classDecl : ts.ClassDeclaration,
+    classDecl  : any,
     methodName : string,
-    checker   : ts.TypeChecker
-): ts.MethodDeclaration | undefined
+    checker    : any
+): any | undefined
 {
-    let current: ts.ClassDeclaration | null = classDecl;
+    let current: any | null = classDecl;
 
     while( current )
     {
-        const sf = current.getSourceFile();
+        const sf = getSourceFileOfNode( current );
 
         for( const member of current.members )
         {
-            if( ts.isMethodDeclaration( member ) && member.name.getText( sf ) === methodName )
+            if( isMethodDeclaration( member ) && getNodeText( member.name, sf ) === methodName )
             {
                 return member;
             }
@@ -191,9 +202,9 @@ function extractGuardScopes( resolvers: unknown ): string[]
 
 export class SwaggerSpecGenerator 
 {
-    public static generate( registry: ProjectRegistry, program: ts.Program, outputDir: string, options?: SwaggerOptions ) 
+    public static generate( registry: ProjectRegistry, program: any, outputDir: string, options?: SwaggerOptions ) 
     {
-        const checker = program.getTypeChecker();
+        const checker = getProgramChecker( program );
         const is31 = options?.openapiVersion === '3.1';
         const schemaOptions = { target : ( is31 ? 'openapi-3.1' : 'openapi-3.0' ) as 'openapi-3.0' | 'openapi-3.1' };
     
@@ -286,23 +297,23 @@ export class SwaggerSpecGenerator
 
             if( !sourceFile ) { continue }
 
-            let methodDecl: ts.MethodDeclaration | undefined;
+            let methodDecl: any | undefined;
 
-            const findMethod = ( node: ts.Node ) => 
+            const findMethod = ( node: any ) => 
             {
-                if( ts.isClassDeclaration( node ) && node.name?.text === ep.controller ) 
+                if( isClassDeclaration( node ) && node.name?.text === ep.controller ) 
                 {
                     methodDecl = findControllerMethod( node, ep.methodName, checker );
                 }
 
-                if( !methodDecl ) { ts.forEachChild( node, findMethod ) }
+                if( !methodDecl ) { forEachChild( node, findMethod ) }
             };
 
             findMethod( sourceFile );
 
             if( !methodDecl ) { continue }
 
-            const declSourceFile = methodDecl.getSourceFile();
+            const declSourceFile = getSourceFileOfNode( methodDecl );
             const swaggerPath = toOpenApiPath( ep.path );
             let pathItem = pathsMap.get( swaggerPath );
 
@@ -324,7 +335,7 @@ export class SwaggerSpecGenerator
 
                 if( !paramMeta ) { continue }
 
-                const type = checker.getTypeAtLocation( paramDecl );
+                const type = getTypeAtLocation( checker, paramDecl );
 
                 if( paramMeta.source === 'Param' ) 
                 {
@@ -374,7 +385,7 @@ export class SwaggerSpecGenerator
                 }
                 else if( paramMeta.source === 'Body' ) 
                 {
-                    const typeText = paramDecl.type ? paramDecl.type.getText( declSourceFile ) : '';
+                    const typeText = paramDecl.type ? getNodeText( paramDecl.type, declSourceFile ) : '';
                     const isMultipartBag = /\b(MultipartPayload|UploadedFile)\b/.test( typeText )
                         || !!( ep.files && typeof ep.files === 'object' );
 
@@ -553,9 +564,9 @@ export class SwaggerSpecGenerator
             const isVoidReturn = Boolean(
                 returned
                 && !ep.meta?.sse
-                && (( returned.type.flags & ( ts.TypeFlags.Void | ts.TypeFlags.Undefined )) !== 0
-                    || checker.typeToString( returned.type ) === 'void'
-                    || checker.typeToString( returned.type ) === 'undefined' )
+                && (( getTypeFlags( returned.type ) & ( TypeFlags.Void | TypeFlags.Undefined )) !== 0
+                    || typeToString( checker, returned.type ) === 'void'
+                    || typeToString( checker, returned.type ) === 'undefined' )
             );
 
             if( returned && !isVoidReturn ) 
@@ -580,7 +591,7 @@ export class SwaggerSpecGenerator
                     {
                         // The response stays `{ type: 'string' }`, which is wrong often enough
                         // that it must not be silent.
-                        console.warn( `⚠️ [swagger] Could not derive a response schema for ${ep.controller}.${ep.methodName} (${checker.typeToString( returnType )}): ${( e as Error ).message}` );
+                        console.warn( `⚠️ [swagger] Could not derive a response schema for ${ep.controller}.${ep.methodName} (${typeToString( checker, returnType )}): ${( e as Error ).message}` );
                     }
                 }
             }

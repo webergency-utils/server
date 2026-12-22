@@ -1,4 +1,3 @@
-import ts from 'typescript';
 import * as path from 'path';
 import { createRequire } from 'node:module';
 import typecheckerTransformer from '@webergency-utils/typechecker/transformer';
@@ -47,29 +46,27 @@ export function collectBeforePluginIds( plugins: readonly TsPatchPlugin[] | unde
 }
 
 export function createBeforeTransformers(
-    program   : ts.Program,
+    program   : any,
     extras    : PluginExtras | undefined,
     plugins   : readonly TsPatchPlugin[] | undefined,
     configDir : string
-): ts.TransformerFactory<ts.SourceFile>[]
+): any[]
 {
     const require = createRequire( path.join( configDir, 'package.json' ));
-    const factories: ts.TransformerFactory<ts.SourceFile>[] = [];
+    const factories: any[] = [];
 
     for( const id of collectBeforePluginIds( plugins ))
     {
         const factory = loadTransformerFactory( id, require );
-        factories.push( factory( program ) as ts.TransformerFactory<ts.SourceFile> );
+        factories.push( factory( program ));
     }
 
-    factories.push(
-        compilerPlugin( program, undefined, extras ) as unknown as ts.TransformerFactory<ts.SourceFile>
-    );
+    factories.push( compilerPlugin( program, undefined, extras ));
 
     return factories;
 }
 
-type TransformerFactoryFn = ( program: ts.Program, ...rest: unknown[]) => unknown;
+type TransformerFactoryFn = ( program: any, ...rest: unknown[]) => unknown;
 
 function loadTransformerFactory( id: string, require: NodeRequire ): TransformerFactoryFn
 {

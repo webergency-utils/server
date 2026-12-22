@@ -1,9 +1,15 @@
-import ts from '../../src/compiler/ts.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import compilerPlugin, { transformer, createRegistry } from '../../src/compiler/transformer.js';
 import { SwaggerSpecGenerator } from '../../src/compiler/swagger.js';
 import { fileURLToPath } from 'url';
+import {
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    emitWithBeforeFactories,
+    withCompatProgram
+} from '../helpers/compiler.js';
 
 const __dirname = path.dirname( fileURLToPath( import.meta.url ));
 
@@ -11,51 +17,51 @@ const __dirname = path.dirname( fileURLToPath( import.meta.url ));
  * Compile AOT controllers with the transformer (Symbol.for meta + inlined validators).
  * Returns path to controllers.compiled.js for dynamic import.
  */
-export function runAot() 
+export function runAot()
 {
     const controllerPath = path.resolve( __dirname, 'controllers.ts' );
     const compiledControllersPath = path.resolve( __dirname, 'controllers.compiled.js' );
     const serverRoot = path.resolve( __dirname, '../../src/index.ts' );
 
     const registry = createRegistry();
-    
-    const program = ts.createProgram([serverRoot, controllerPath], {
+
+    withCompatProgram([serverRoot, controllerPath], {
         experimentalDecorators : true,
-        target                 : ts.ScriptTarget.ES2022,
-        module                 : ts.ModuleKind.NodeNext,
-        moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+        target                 : ScriptTarget.ES2022,
+        module                 : ModuleKind.NodeNext,
+        moduleResolution       : ModuleResolutionKind.NodeNext,
         skipLibCheck           : true
-    });
-
-    const source = program.getSourceFile( controllerPath );
-
-    if( !source ) 
+    }, ( compatProgram ) =>
     {
-        throw new Error( `Could not find source file: ${controllerPath}` );
-    }
+        const source = compatProgram.getSourceFile( controllerPath );
 
-    program.emit(
-        source,
-        ( fileName, data ) => 
+        if( !source )
         {
-            fs.writeFileSync( compiledControllersPath, data );
-        },
-        undefined,
-        false,
-        {
-            before : [compilerPlugin( program )]
+            throw new Error( `Could not find source file: ${controllerPath}` );
         }
-    );
 
-    const analyzer = transformer( program, registry )({} as any );
-    analyzer( source );
+        emitWithBeforeFactories(
+            compatProgram,
+            [compilerPlugin( compatProgram )],
+            {
+                files     : [controllerPath],
+                writeFile : ( _fileName, data ) =>
+                {
+                    fs.writeFileSync( compiledControllersPath, data );
+                }
+            }
+        );
 
-    SwaggerSpecGenerator.generate( registry, program, __dirname );
+        const analyzer = transformer( compatProgram, registry )({} as any );
+        analyzer( source );
+
+        SwaggerSpecGenerator.generate( registry, compatProgram, __dirname );
+    });
 
     return compiledControllersPath;
 }
 
-if( import.meta.url.endsWith( 'build.ts' )) 
+if( import.meta.url.endsWith( 'build.ts' ))
 {
     runAot();
     console.log( 'Build complete' );

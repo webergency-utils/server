@@ -1,23 +1,43 @@
-import ts from 'typescript';
+import {
+    SyntaxKind,
+    getAliasSymbol,
+    getDecorators,
+    getNodeText,
+    getSymbolAtLocation,
+    getSymbolName,
+    getTypeAtLocation,
+    getTypeSymbol,
+    isCallExpression,
+    isClassDeclaration,
+    isComputedPropertyName,
+    isConstructorDeclaration,
+    isIdentifier,
+    isNoSubstitutionTemplateLiteral,
+    isNumericLiteral,
+    isPropertyDeclaration,
+    isStringLiteral,
+    isTypeReferenceNode
+} from '@webergency-utils/typechecker/ts-compat';
+import { getSymbolDeclaration, resolveAliasedSymbol } from './compat.js';
 import { hasDecoratorNamed, isStandaloneGuardClass, classImplementsInterface } from './decorator-config.js';
 
-export function getBaseClass( classDecl: ts.ClassDeclaration, checker: ts.TypeChecker ): ts.ClassDeclaration | null 
+export function getBaseClass( classDecl: any, checker: any ): any | null
 {
     if( !classDecl.heritageClauses ) { return null }
 
-    for( const clause of classDecl.heritageClauses ) 
+    for( const clause of classDecl.heritageClauses )
     {
-        if( clause.token === ts.SyntaxKind.ExtendsKeyword ) 
+        if( clause.token === SyntaxKind.ExtendsKeyword )
         {
             const typeNode = clause.types[0];
 
-            if( typeNode ) 
+            if( typeNode )
             {
-                const type = checker.getTypeAtLocation( typeNode );
-                const symbol = type.getSymbol() || type.aliasSymbol;
-                const decl = symbol?.valueDeclaration || symbol?.declarations?.[0];
+                const type = getTypeAtLocation( checker, typeNode );
+                const symbol = getTypeSymbol( type ) || getAliasSymbol( type );
+                const decl = getSymbolDeclaration( symbol );
 
-                if( decl && ts.isClassDeclaration( decl )) 
+                if( decl && isClassDeclaration( decl ))
                 {
                     return decl;
                 }
@@ -29,50 +49,39 @@ export function getBaseClass( classDecl: ts.ClassDeclaration, checker: ts.TypeCh
 }
 
 /** Resolves a parameter or property type symbol/AST node to a non-primitive DI token name. Handles default imports & aliased symbols. */
-export function resolveTokenFromType( typeNode: ts.TypeNode | undefined, type: ts.Type, checker: ts.TypeChecker ): string | null
+export function resolveTokenFromType( typeNode: any | undefined, type: any, checker: any ): string | null
 {
-    let symbol = type.getSymbol() || type.aliasSymbol;
+    let symbol = getTypeSymbol( type ) || getAliasSymbol( type );
 
-    if( !symbol && typeNode ) 
+    if( !symbol && typeNode )
     {
-        symbol = checker.getSymbolAtLocation( typeNode );
+        symbol = getSymbolAtLocation( checker, typeNode );
     }
 
     let name: string | undefined;
 
-    if( symbol ) 
+    if( symbol )
     {
-        let targetSymbol = symbol;
+        const targetSymbol = resolveAliasedSymbol( checker, symbol );
 
-        if( targetSymbol.flags & ts.SymbolFlags.Alias ) 
+        name = getSymbolName( targetSymbol );
+
+        if( name === 'default' )
         {
-            try 
-            {
-                const aliased = checker.getAliasedSymbol( targetSymbol );
+            const decl = getSymbolDeclaration( targetSymbol ) || getSymbolDeclaration( symbol );
 
-                if( aliased ) { targetSymbol = aliased }
-            }
-            catch{}
-        }
-
-        name = targetSymbol.getName();
-
-        if( name === 'default' ) 
-        {
-            const decl = targetSymbol.valueDeclaration || targetSymbol.declarations?.[0] || symbol.valueDeclaration || symbol.declarations?.[0];
-
-            if( decl && ts.isClassDeclaration( decl ) && decl.name ) 
+            if( decl && isClassDeclaration( decl ) && decl.name )
             {
                 name = decl.name.text;
             }
         }
     }
 
-    if(( !name || name === 'default' ) && typeNode && ts.isTypeReferenceNode( typeNode )) 
+    if(( !name || name === 'default' ) && typeNode && isTypeReferenceNode( typeNode ))
     {
-        const typeNameText = typeNode.typeName.getText();
+        const typeNameText = getNodeText( typeNode.typeName );
 
-        if( typeNameText && typeNameText !== 'default' ) 
+        if( typeNameText && typeNameText !== 'default' )
         {
             name = typeNameText;
         }
@@ -80,7 +89,7 @@ export function resolveTokenFromType( typeNode: ts.TypeNode | undefined, type: t
 
     const primitives = ['Object', 'Function', 'String', 'Number', 'Boolean', 'any', 'unknown', 'never', 'default'];
 
-    if( name && !primitives.includes( name )) 
+    if( name && !primitives.includes( name ))
     {
         return name;
     }
@@ -93,31 +102,19 @@ export function resolveTokenFromType( typeNode: ts.TypeNode | undefined, type: t
  * Imported/aliased class identifiers resolve to the target class declaration's own name so
  * they match bootstrap registration (`import { DbService as Db } from ...` -> `'DbService'`).
  */
-export function resolveInjectArgToken( arg: ts.Expression, checker: ts.TypeChecker ): string
+export function resolveInjectArgToken( arg: any, checker: any ): string
 {
-    if( ts.isStringLiteral( arg ) || ts.isNoSubstitutionTemplateLiteral( arg ))
+    if( isStringLiteral( arg ) || isNoSubstitutionTemplateLiteral( arg ))
     {
         return arg.text;
     }
 
-    if( ts.isIdentifier( arg ))
+    if( isIdentifier( arg ))
     {
-        let symbol = checker.getSymbolAtLocation( arg );
+        const symbol = resolveAliasedSymbol( checker, getSymbolAtLocation( checker, arg ));
+        const decl = getSymbolDeclaration( symbol );
 
-        if( symbol && ( symbol.flags & ts.SymbolFlags.Alias ))
-        {
-            try
-            {
-                const aliased = checker.getAliasedSymbol( symbol );
-
-                if( aliased ) { symbol = aliased }
-            }
-            catch{}
-        }
-
-        const decl = symbol?.valueDeclaration || symbol?.declarations?.[0];
-
-        if( decl && ts.isClassDeclaration( decl ) && decl.name )
+        if( decl && isClassDeclaration( decl ) && decl.name )
         {
             return decl.name.text;
         }
@@ -125,40 +122,31 @@ export function resolveInjectArgToken( arg: ts.Expression, checker: ts.TypeCheck
         return arg.text;
     }
 
-    return arg.getText();
+    return getNodeText( arg );
 }
 
 /**
  * True when a parameter's type resolves to a class decorated with `@Injectable` / `@Controller`
  * or implementing `Guard` / `Interceptor` / `Middleware` — independent of file compilation order.
  */
-export function isInjectableTypeSymbol( typeNode: ts.TypeNode | undefined, type: ts.Type, checker: ts.TypeChecker ): boolean
+export function isInjectableTypeSymbol( typeNode: any | undefined, type: any, checker: any ): boolean
 {
-    let symbol = type.getSymbol() || type.aliasSymbol;
+    let symbol = getTypeSymbol( type ) || getAliasSymbol( type );
 
     if( !symbol && typeNode )
     {
-        symbol = checker.getSymbolAtLocation( typeNode );
+        symbol = getSymbolAtLocation( checker, typeNode );
     }
 
     if( !symbol ) { return false }
 
-    if( symbol.flags & ts.SymbolFlags.Alias )
-    {
-        try
-        {
-            const aliased = checker.getAliasedSymbol( symbol );
+    symbol = resolveAliasedSymbol( checker, symbol );
 
-            if( aliased ) { symbol = aliased }
-        }
-        catch{}
-    }
+    const decl = getSymbolDeclaration( symbol );
 
-    const decl = symbol.valueDeclaration || symbol.declarations?.[0];
+    if( !decl || !isClassDeclaration( decl )) { return false }
 
-    if( !decl || !ts.isClassDeclaration( decl )) { return false }
-
-    const decs = ts.getDecorators( decl );
+    const decs = getDecorators( decl );
 
     return hasDecoratorNamed( decs, 'Injectable' )
         || hasDecoratorNamed( decs, 'Controller' )
@@ -168,20 +156,20 @@ export function isInjectableTypeSymbol( typeNode: ts.TypeNode | undefined, type:
 }
 
 /** `@Inject( 'Token' )` wins; otherwise the parameter type name is the token. */
-function resolveParamInjectionToken( param: ts.ParameterDeclaration, checker: ts.TypeChecker ): string 
+function resolveParamInjectionToken( param: any, checker: any ): string
 {
-    const decorators = ts.getDecorators( param );
+    const decorators = getDecorators( param );
 
-    if( decorators ) 
+    if( decorators )
     {
-        for( const dec of decorators ) 
+        for( const dec of decorators )
         {
             const expr = dec.expression;
-            const ident = ts.isCallExpression( expr ) ? expr.expression : expr;
+            const ident = isCallExpression( expr ) ? expr.expression : expr;
 
-            if( ts.isIdentifier( ident ) && ident.text === 'Inject' ) 
+            if( isIdentifier( ident ) && ident.text === 'Inject' )
             {
-                if( ts.isCallExpression( expr ) && expr.arguments.length > 0 ) 
+                if( isCallExpression( expr ) && expr.arguments.length > 0 )
                 {
                     return resolveInjectArgToken( expr.arguments[0], checker );
                 }
@@ -190,9 +178,9 @@ function resolveParamInjectionToken( param: ts.ParameterDeclaration, checker: ts
     }
 
     // Fallback to type
-    if( param.type ) 
+    if( param.type )
     {
-        const type = checker.getTypeAtLocation( param );
+        const type = getTypeAtLocation( checker, param );
         const token = resolveTokenFromType( param.type, type, checker );
 
         if( token ) { return token }
@@ -201,23 +189,23 @@ function resolveParamInjectionToken( param: ts.ParameterDeclaration, checker: ts
     return 'any';
 }
 
-function resolveConstructorDeps( constructorDecl: ts.ConstructorDeclaration, checker: ts.TypeChecker ): string[] 
+function resolveConstructorDeps( constructorDecl: any, checker: any ): string[]
 {
-    return constructorDecl.parameters.map( param => resolveParamInjectionToken( param, checker ));
+    return constructorDecl.parameters.map(( param: any ) => resolveParamInjectionToken( param, checker ));
 }
 
 /** A class without its own constructor inherits the base class dependency list. */
-export function findConstructorDeps( classDecl: ts.ClassDeclaration, checker: ts.TypeChecker ): string[] | undefined 
+export function findConstructorDeps( classDecl: any, checker: any ): string[] | undefined
 {
-    const constructorDecl = classDecl.members.find( ts.isConstructorDeclaration );
+    const constructorDecl = classDecl.members.find( isConstructorDeclaration );
 
-    if( constructorDecl ) 
+    if( constructorDecl )
     {
         return resolveConstructorDeps( constructorDecl, checker );
     }
     const baseClass = getBaseClass( classDecl, checker );
 
-    if( baseClass ) 
+    if( baseClass )
     {
         return findConstructorDeps( baseClass, checker );
     }
@@ -225,18 +213,18 @@ export function findConstructorDeps( classDecl: ts.ClassDeclaration, checker: ts
     return undefined;
 }
 
-function extractPropertyKeyName( name: ts.PropertyName ): string | null
+function extractPropertyKeyName( name: any ): string | null
 {
-    if( ts.isIdentifier( name ) || ts.isStringLiteral( name ) || ts.isNumericLiteral( name ))
+    if( isIdentifier( name ) || isStringLiteral( name ) || isNumericLiteral( name ))
     {
         return name.text;
     }
 
-    if( ts.isComputedPropertyName( name ))
+    if( isComputedPropertyName( name ))
     {
         const expr = name.expression;
 
-        if( ts.isStringLiteral( expr ) || ts.isNoSubstitutionTemplateLiteral( expr ) || ts.isNumericLiteral( expr ))
+        if( isStringLiteral( expr ) || isNoSubstitutionTemplateLiteral( expr ) || isNumericLiteral( expr ))
         {
             return expr.text;
         }
@@ -245,45 +233,45 @@ function extractPropertyKeyName( name: ts.PropertyName ): string | null
     return null;
 }
 
-export function resolvePropertyDeps( classDecl: ts.ClassDeclaration, checker: ts.TypeChecker ): Record<string, string> 
+export function resolvePropertyDeps( classDecl: any, checker: any ): Record<string, string>
 {
     const deps: Record<string, string> = {};
 
-    for( const member of classDecl.members ) 
+    for( const member of classDecl.members )
     {
-        if( ts.isPropertyDeclaration( member ) && member.name ) 
+        if( isPropertyDeclaration( member ) && member.name )
         {
             const propName = extractPropertyKeyName( member.name );
 
             if( !propName ) { continue }
 
-            const decorators = ts.getDecorators( member );
+            const decorators = getDecorators( member );
 
-            if( decorators ) 
+            if( decorators )
             {
-                for( const dec of decorators ) 
+                for( const dec of decorators )
                 {
                     const expr = dec.expression;
-                    const ident = ts.isCallExpression( expr ) ? expr.expression : expr;
+                    const ident = isCallExpression( expr ) ? expr.expression : expr;
 
-                    if( ts.isIdentifier( ident ) && ident.text === 'Inject' ) 
+                    if( isIdentifier( ident ) && ident.text === 'Inject' )
                     {
                         let token: string | undefined;
 
-                        if( ts.isCallExpression( expr ) && expr.arguments.length > 0 ) 
+                        if( isCallExpression( expr ) && expr.arguments.length > 0 )
                         {
                             token = resolveInjectArgToken( expr.arguments[0], checker );
                         }
 
-                        if( !token && member.type ) 
+                        if( !token && member.type )
                         {
-                            const type = checker.getTypeAtLocation( member );
+                            const type = getTypeAtLocation( checker, member );
                             const resolved = resolveTokenFromType( member.type, type, checker );
 
                             if( resolved ) { token = resolved }
                         }
 
-                        if( token ) 
+                        if( token )
                         {
                             deps[propName] = token;
                         }

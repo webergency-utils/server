@@ -7,26 +7,71 @@
  * Applies the Webergency AOT transformer, then strips types via TypeScript
  * transpileModule so Node can execute the result as ESM.
  */
-import ts from 'typescript';
 import fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as nodeModule from 'node:module';
 import { isMainThread } from 'node:worker_threads';
+import {
+    CompatProgram,
+    CompatSession,
+    ModuleKind,
+    ModuleResolutionKind,
+    NewLineKind,
+    ScriptKind,
+    ScriptTarget,
+    createCompatSession,
+    isTs7,
+    ts as ts56
+} from '@webergency-utils/typechecker/ts-compat';
 import { createBeforeTransformers, readTsPatchPlugins, TsPatchPlugin } from './emit-transformers.js';
 
 interface CachedProgram
 {
-    program      : ts.Program
-    plugins      : TsPatchPlugin[]
-    configDir    : string
-    sourceMtimes : Map<string, number>
-    loadedFiles  : Set<string>
-    configMtime  : number
+    compatProgram : CompatProgram
+    program       : any
+    plugins       : TsPatchPlugin[]
+    configDir     : string
+    sourceMtimes  : Map<string, number>
+    loadedFiles   : Set<string>
+    configMtime   : number
 }
 
 const programCache = new Map<string, CachedProgram>();
 const HOOKS_REGISTERED = Symbol.for( 'webergency.server.register.hooks' );
+
+let registerSession: CompatSession | undefined;
+let registerExitHook = false;
+
+function getRegisterSession(): CompatSession
+{
+    if( !registerSession )
+    {
+        registerSession = createCompatSession({ cwd : process.cwd() });
+
+        if( !registerExitHook )
+        {
+            registerExitHook = true;
+            process.once( 'exit', () =>
+            {
+                for( const entry of programCache.values())
+                {
+                    try
+                    {
+                        entry.compatProgram.dispose();
+                    }
+                    catch{}
+                }
+
+                programCache.clear();
+                registerSession?.dispose();
+                registerSession = undefined;
+            });
+        }
+    }
+
+    return registerSession;
+}
 
 function isFile( file: string ): boolean
 {
@@ -53,7 +98,7 @@ function mtimeOf( file: string ): number
 }
 
 /**
- * A `ts.Program` snapshots file contents at creation, so a long-lived process would keep
+ * A `Program` snapshots file contents at creation, so a long-lived process would keep
  * type-checking against the source as it was on first load. Rebuild whenever a requested
  * file or its tsconfig has a different mtime than when the cached program was built.
  *
@@ -78,7 +123,7 @@ function isStale( cached: CachedProgram, fileName: string, configPath?: string )
             return true;
         }
     }
-    else if( !cached.program.getSourceFile( fileName ))
+    else if( !cached.compatProgram.getSourceFile( fileName ))
     {
         return true;
     }
@@ -109,7 +154,8 @@ function isStale( cached: CachedProgram, fileName: string, configPath?: string )
 
 function compileContextFor( fileName: string ): CachedProgram
 {
-    const configPath = ts.findConfigFile( path.dirname( fileName ), ts.sys.fileExists, 'tsconfig.json' );
+    const session = getRegisterSession();
+    const configPath = session.findConfigFile( path.dirname( fileName ), isFile, 'tsconfig.json' );
     const cacheKey = configPath || path.dirname( fileName );
     const cached = programCache.get( cacheKey );
 
@@ -121,14 +167,15 @@ function compileContextFor( fileName: string ): CachedProgram
         }
 
         programCache.delete( cacheKey );
+        cached.compatProgram.dispose();
     }
 
-    let options: ts.CompilerOptions =
+    let options: Record<string, any> =
     {
         experimentalDecorators : true,
-        target                 : ts.ScriptTarget.ES2022,
-        module                 : ts.ModuleKind.ESNext,
-        moduleResolution       : ts.ModuleResolutionKind.Bundler,
+        target                 : ScriptTarget.ES2022,
+        module                 : ModuleKind.ESNext,
+        moduleResolution       : ModuleResolutionKind.Bundler,
         skipLibCheck           : true
     };
     let rootNames = [fileName];
@@ -137,11 +184,12 @@ function compileContextFor( fileName: string ): CachedProgram
 
     if( configPath )
     {
-        const configFile = ts.readConfigFile( configPath, ts.sys.readFile );
-        const parsed = ts.parseJsonConfigFileContent(
+        const configFile = session.readConfigFile( configPath );
+        const parsed = session.parseJsonConfigFileContent(
             configFile.config,
-            ts.sys,
-            configDir
+            configDir,
+            undefined,
+            configPath
         );
         options = { ...parsed.options, experimentalDecorators : true };
         rootNames = parsed.fileNames.length
@@ -151,11 +199,11 @@ function compileContextFor( fileName: string ): CachedProgram
         plugins = fromParsed.length > 0 ? fromParsed : readTsPatchPlugins( configFile.config?.compilerOptions );
     }
 
-    const program = ts.createProgram({ rootNames, options });
+    const compatProgram = session.createProgram({ rootNames, compilerOptions : options });
     const sourceMtimes = new Map<string, number>();
     sourceMtimes.set( fileName, mtimeOf( fileName ));
 
-    for( const sf of program.getSourceFiles())
+    for( const sf of compatProgram.getSourceFiles())
     {
         if( !sf.isDeclarationFile && !sf.fileName.includes( 'node_modules' ))
         {
@@ -165,7 +213,8 @@ function compileContextFor( fileName: string ): CachedProgram
 
     const entry: CachedProgram =
     {
-        program,
+        compatProgram,
+        program     : compatProgram.program,
         plugins,
         configDir,
         sourceMtimes,
@@ -177,7 +226,7 @@ function compileContextFor( fileName: string ): CachedProgram
     return entry;
 }
 
-export function getProgramFor( fileName: string ): ts.Program
+export function getProgramFor( fileName: string ): any
 {
     return compileContextFor( fileName ).program;
 }
@@ -189,39 +238,68 @@ export function transformSource( fileName: string, sourceText: string ): string
         return sourceText;
     }
 
-    const { program, plugins, configDir } = compileContextFor( fileName );
-    const boundSourceFile = program.getSourceFile( fileName );
-    const sourceFile = ( boundSourceFile && boundSourceFile.text === sourceText )
-        ? boundSourceFile
-        : ts.createSourceFile(
+    const session = getRegisterSession();
+    const { compatProgram, plugins, configDir } = compileContextFor( fileName );
+    const boundSourceFile = compatProgram.getSourceFile( fileName );
+    const useBound = Boolean( boundSourceFile && boundSourceFile.text === sourceText );
+    const tempHandle = useBound
+        ? undefined
+        : session.createSourceFile(
             fileName,
             sourceText,
-            ts.ScriptTarget.ES2022,
-            true,
-            fileName.endsWith( 'x' ) ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+            ScriptTarget.ES2022,
+            fileName.endsWith( 'x' ) ? ScriptKind.TSX : ScriptKind.TS
         );
 
-    const result = ts.transform(
-        sourceFile,
-        createBeforeTransformers( program, undefined, plugins, configDir )
-    );
-    const transformed = result.transformed[0];
-    const printer = ts.createPrinter({ newLine : ts.NewLineKind.LineFeed });
-    const transformedText = printer.printFile( transformed );
-    result.dispose();
+    try
+    {
+        const sourceFile = useBound ? boundSourceFile : tempHandle!.sourceFile;
+        const factories = createBeforeTransformers( compatProgram, undefined, plugins, configDir );
+        let transformedText: string;
 
-    const transpiled = ts.transpileModule( transformedText, {
-        compilerOptions :
+        if( isTs7 )
         {
-            experimentalDecorators : true,
-            target                 : ts.ScriptTarget.ES2022,
-            module                 : ts.ModuleKind.ESNext,
-            sourceMap              : false
-        },
-        fileName
-    });
+            let current = sourceFile;
 
-    return transpiled.outputText;
+            for( const factoryFn of factories )
+            {
+                current = factoryFn( undefined )( current );
+            }
+
+            transformedText = session.printFile( current, { newLine : NewLineKind.LineFeed });
+        }
+        else
+        {
+            const result = ts56!.transform( sourceFile, factories );
+
+            try
+            {
+                const transformed = result.transformed[0];
+                transformedText = session.printFile( transformed, { newLine : NewLineKind.LineFeed });
+            }
+            finally
+            {
+                result.dispose();
+            }
+        }
+
+        const transpiled = session.transpileModule( transformedText, {
+            compilerOptions :
+            {
+                experimentalDecorators : true,
+                target                 : ScriptTarget.ES2022,
+                module                 : ModuleKind.ESNext,
+                sourceMap              : false
+            },
+            fileName
+        });
+
+        return transpiled.outputText;
+    }
+    finally
+    {
+        tempHandle?.dispose();
+    }
 }
 
 function fileURLToPathCompat( url: string ): string

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-22
+
+### Added
+- Native TypeScript **7.1+** support alongside TypeScript **5.x** and **6.x** via `@webergency-utils/typechecker/ts-compat` (`@webergency-utils/typechecker@^0.13.0`).
+  - `webergency-tsc`, `@webergency-utils/server/register`, `@webergency-utils/server/transformer`, and `SwaggerSpecGenerator` run natively on TS 5, TS 6, and TS 7.1+ with clean resource disposal (`CompatProgram` / `CompatSession`).
+  - `ts-patch` plugin integration remains TS 5/6 only (use `webergency-tsc` or `@webergency-utils/server/register` on TS 7.1+).
+
+### Changed
+- Updated `dependencies["@webergency-utils/typechecker"]` to `^0.13.0`.
+- Updated `peerDependencies.typescript` to `"^5 || ^6 || ^7.1"` (`7.0.x` is explicitly unsupported).
+- Fixed `classImplementsInterface` to handle TS 7.1 `implements` `TypeReferenceNode` entries (`typeName`) as well as TS 5/6 `expression` nodes.
+- Fixed `webergency-tsc --noEmit` exit status handling when `emitTransformed({ noEmit: true })` reports `emitSkipped: true` on TS 7.1+.
+
 ## [0.12.3] - 2026-12-22
 
 ### Changed

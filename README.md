@@ -53,8 +53,8 @@ npm install @webergency-utils/server
 npm install -D typescript
 ```
 
-**Runtime dependency:** `@webergency-utils/typechecker` (`^0.12.0`; validators, parsers, and serializers — pulled in automatically).  
-**Peer dependency:** `typescript` `^5 || ^6` (optional at runtime; required for the AOT transformer / CLI).  
+**Runtime dependency:** `@webergency-utils/typechecker` (`^0.13.0`; validators, parsers, serializers, and TS 5/6/7.1+ compatibility layer — pulled in automatically).  
+**Peer dependency:** `typescript` `^5 || ^6 || ^7.1` (optional at runtime; required for the AOT transformer / CLI. TypeScript `7.0.x` is unsupported).  
 **Engines:** Node.js `>=22` (Bun and Deno are also supported via native adapters).
 
 ### AOT compile (required)
@@ -67,7 +67,7 @@ Compile with the package CLI (drop-in `tsc` wrapper). It always runs `@webergenc
 npx webergency-tsc -p tsconfig.json
 ```
 
-Or register the transformer via [ts-patch](https://github.com/nonara/ts-patch) / your existing TS plugin host:
+Or on **TypeScript 5/6 only**, register the transformer via [ts-patch](https://github.com/nonara/ts-patch) / your existing TS plugin host (on TypeScript 7.1+, use `webergency-tsc` or `@webergency-utils/server/register`):
 
 ```json
 {
@@ -117,7 +117,7 @@ Entry points:
 10. **Health** — Optional `health` probes answer before routing: liveness while the process can answer, readiness only when bootstrapped, listening, and not shutting down. OpenTelemetry is left to consumer interceptors / `Server` events — see `docs/adr/0005-observability.md`.
 11. **ServerRequest / ServerResponse** — Sealed facades injected by `@Request` / `@Response` (and middleware). Not Fetch types. Buffered uploads via `req.formData()` / `req.file()`; streaming multipart via `@File` / `req.multipart()` / `req.upload()` (MultiBuffer parser). See `docs/adr/0006-server-request-response.md` and `docs/adr/0007-file-uploads-multipart.md`.
 
-**Dependencies:** `@webergency-utils/typechecker` supplies runtime validators referenced by AOT-emitted code. Peer `typescript` (`^5 || ^6`) is required for `webergency-tsc`, the transformer plugin, and `register`. Dual package: ESM (`.js`) and CommonJS (`.cjs`) via conditional `exports`.
+**Dependencies:** `@webergency-utils/typechecker` supplies runtime validators referenced by AOT-emitted code and the unified TypeScript compatibility layer. Peer `typescript` (`^5 || ^6 || ^7.1`; `7.0.x` unsupported) is required for `webergency-tsc`, the transformer plugin, and `register`. Dual package: ESM (`.js`) and CommonJS (`.cjs`) via conditional `exports`.
 
 ## Glossary
 

@@ -1,4 +1,22 @@
-import ts from 'typescript';
+import {
+    NodeFlags,
+    SyntaxKind,
+    factory,
+    forEachChild,
+    isClassDeclaration,
+    isFunctionDeclaration,
+    isIdentifier,
+    isImportDeclaration,
+    isInterfaceDeclaration,
+    isNamedImports,
+    isNamespaceImport,
+    isOmittedExpression,
+    isPropertyAccessExpression,
+    isStringLiteral,
+    isTypeAliasDeclaration,
+    isVariableStatement
+} from '@webergency-utils/typechecker/ts-compat';
+import { getProgramCacheKey, getProgramChecker } from './compat.js';
 import { ProjectRegistry, createRegistry } from './registry.js';
 import { transformer } from './endpoint-analyzer.js';
 import { isRelevantSourceClass } from './decorator-config.js';
@@ -6,39 +24,39 @@ import { objectToExpression } from './object-to-expression.js';
 import { detachGeneratedExpression } from './detach-generated.js';
 import { DiagnosticReporter, DiagnosticSink } from './diagnostics.js';
 
-const symbolAssign = ( className: string, symbolKey: string, value: ts.Expression ): ts.Statement =>
-    ts.factory.createExpressionStatement(
-        ts.factory.createBinaryExpression(
-            ts.factory.createElementAccessExpression(
-                ts.factory.createIdentifier( className ),
-                ts.factory.createCallExpression(
-                    ts.factory.createPropertyAccessExpression(
-                        ts.factory.createIdentifier( 'Symbol' ),
+const symbolAssign = ( className: string, symbolKey: string, value: any ): any =>
+    factory.createExpressionStatement(
+        factory.createBinaryExpression(
+            factory.createElementAccessExpression(
+                factory.createIdentifier( className ),
+                factory.createCallExpression(
+                    factory.createPropertyAccessExpression(
+                        factory.createIdentifier( 'Symbol' ),
                         'for'
                     ),
                     undefined,
-                    [ts.factory.createStringLiteral( symbolKey )]
+                    [factory.createStringLiteral( symbolKey )]
                 )
             ),
-            ts.SyntaxKind.EqualsToken,
+            SyntaxKind.EqualsToken,
             value
         )
     );
 
-const injectableMeta = ( kind: string, token: string, scope?: number ): ts.Expression =>
+const injectableMeta = ( kind: string, token: string, scope?: number ): any =>
 {
-    const props: ts.ObjectLiteralElementLike[] =
+    const props: any[] =
     [
-        ts.factory.createPropertyAssignment( 'kind', ts.factory.createStringLiteral( kind )),
-        ts.factory.createPropertyAssignment( 'token', ts.factory.createStringLiteral( token ))
+        factory.createPropertyAssignment( 'kind', factory.createStringLiteral( kind )),
+        factory.createPropertyAssignment( 'token', factory.createStringLiteral( token ))
     ];
 
     if( scope !== undefined )
     {
-        props.push( ts.factory.createPropertyAssignment( 'scope', ts.factory.createNumericLiteral( String( scope ))));
+        props.push( factory.createPropertyAssignment( 'scope', factory.createNumericLiteral( String( scope ))));
     }
 
-    return ts.factory.createObjectLiteralExpression( props, true );
+    return factory.createObjectLiteralExpression( props, true );
 };
 
 interface NeededEmitLocals {
@@ -118,15 +136,15 @@ function neededEmitLocals( endpoints: readonly any[], registry: ProjectRegistry,
     {
         const { kind, hash } = queue.pop()!;
         const expression = registry[kind].get( hash )!;
-        const walk = ( node: ts.Node ) =>
+        const walk = ( node: any ) =>
         {
-            if( ts.isIdentifier( node ))
+            if( isIdentifier( node ))
             {
                 if( node.text.startsWith( '__val_' )) { request( 'validators', node.text.slice( 6 )) }
                 else if( node.text.startsWith( '__parse_' )) { request( 'parsers', node.text.slice( 8 )) }
                 else if( node.text.startsWith( '__ser_' )) { request( 'serializers', node.text.slice( 6 )) }
             }
-            ts.forEachChild( node, walk );
+            forEachChild( node, walk );
         };
         walk( expression );
     }
@@ -158,13 +176,13 @@ function expressionsNeedValidatorRuntime( registry: ProjectRegistry, needed: Nee
 
     let found = false;
 
-    const visit = ( node: ts.Node ) =>
+    const visit = ( node: any ) =>
     {
         if( found ){ return }
 
         if(
-            ts.isPropertyAccessExpression( node )
-            && ts.isIdentifier( node.expression )
+            isPropertyAccessExpression( node )
+            && isIdentifier( node.expression )
             && node.expression.text === '__tcRuntime'
             && VALIDATOR_ONLY_RUNTIME_PROPS.has( node.name.text )
         )
@@ -174,7 +192,7 @@ function expressionsNeedValidatorRuntime( registry: ProjectRegistry, needed: Nee
             return;
         }
 
-        ts.forEachChild( node, visit );
+        forEachChild( node, visit );
     };
 
     for( const hash of needed.parsers )
@@ -198,24 +216,24 @@ function expressionsNeedValidatorRuntime( registry: ProjectRegistry, needed: Nee
     return false;
 }
 
-function createNamespaceImport( ident: string, moduleName: string ): ts.ImportDeclaration
+function createNamespaceImport( ident: string, moduleName: string ): any
 {
-    return ts.factory.createImportDeclaration(
+    return factory.createImportDeclaration(
         undefined,
-        ts.factory.createImportClause(
+        factory.createImportClause(
             false,
             undefined,
-            ts.factory.createNamespaceImport( ts.factory.createIdentifier( ident ))
+            factory.createNamespaceImport( factory.createIdentifier( ident ))
         ),
-        ts.factory.createStringLiteral( moduleName ),
+        factory.createStringLiteral( moduleName ),
         undefined
     );
 }
 
 /** Emit locals are file-local `const __val_` / `__parse_` / `__ser_<hash>`, so imports come first. */
-function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals, existing: readonly ts.Statement[]): ts.Statement[]
+function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals, existing: readonly any[]): any[]
 {
-    const prepends: ts.Statement[] = [];
+    const prepends: any[] = [];
 
     if( !hasAnyNeeded( needed )) { return prepends }
 
@@ -254,19 +272,19 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
             }
 
             prepends.push(
-                ts.factory.createVariableStatement(
+                factory.createVariableStatement(
                     undefined,
-                    ts.factory.createVariableDeclarationList([
-                        ts.factory.createVariableDeclaration(
-                            ts.factory.createIdentifier( '__tcRuntime' ),
+                    factory.createVariableDeclarationList([
+                        factory.createVariableDeclaration(
+                            factory.createIdentifier( '__tcRuntime' ),
                             undefined,
                             undefined,
-                            ts.factory.createObjectLiteralExpression(
-                                activeMods.map( mod => ts.factory.createSpreadAssignment( ts.factory.createIdentifier( mod.ident ))),
+                            factory.createObjectLiteralExpression(
+                                activeMods.map( mod => factory.createSpreadAssignment( factory.createIdentifier( mod.ident ))),
                                 false
                             )
                         )
-                    ], ts.NodeFlags.Const )
+                    ], NodeFlags.Const )
                 )
             );
 
@@ -280,25 +298,25 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
     if( needed.validators.size > 0 && !hasVariableDeclaration( existing, 'validators' ) && !hasVariableDeclaration( prepends, 'validators' ))
     {
         prepends.push(
-            ts.factory.createVariableStatement(
+            factory.createVariableStatement(
                 undefined,
-                ts.factory.createVariableDeclarationList([
-                    ts.factory.createVariableDeclaration(
-                        ts.factory.createIdentifier( 'validators' ),
+                factory.createVariableDeclarationList([
+                    factory.createVariableDeclaration(
+                        factory.createIdentifier( 'validators' ),
                         undefined,
                         undefined,
-                        ts.factory.createPropertyAccessExpression(
-                            ts.factory.createIdentifier( validatorsSourceIdent ),
+                        factory.createPropertyAccessExpression(
+                            factory.createIdentifier( validatorsSourceIdent ),
                             'validators'
                         )
                     )
-                ], ts.NodeFlags.Const )
+                ], NodeFlags.Const )
             )
         );
     }
 
     const emitMap = (
-        map     : Map<string, ts.Expression>,
+        map     : Map<string, any>,
         hashes  : Set<string>,
         prefix  : string
     ) =>
@@ -311,16 +329,16 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
             if( !hasVariableDeclaration( existing, name ) && !hasVariableDeclaration( prepends, name ))
             {
                 prepends.push(
-                    ts.factory.createVariableStatement(
+                    factory.createVariableStatement(
                         undefined,
-                        ts.factory.createVariableDeclarationList([
-                            ts.factory.createVariableDeclaration(
-                                ts.factory.createIdentifier( name ),
+                        factory.createVariableDeclarationList([
+                            factory.createVariableDeclaration(
+                                factory.createIdentifier( name ),
                                 undefined,
                                 undefined,
                                 detachGeneratedExpression( expr )
                             )
-                        ], ts.NodeFlags.Const )
+                        ], NodeFlags.Const )
                     )
                 );
             }
@@ -339,19 +357,19 @@ function emitLocalPrepends( registry: ProjectRegistry, needed: NeededEmitLocals,
     return prepends;
 }
 
-function createWithSerStatement(): ts.Statement
+function createWithSerStatement(): any
 {
-    const f = ts.factory;
+    const f = factory;
     const paramV = f.createParameterDeclaration( undefined, undefined, 'v' );
     const paramS = f.createParameterDeclaration( undefined, undefined, 's' );
 
-    const condNull = f.createBinaryExpression( f.createIdentifier( 'v' ), ts.SyntaxKind.ExclamationEqualsEqualsToken, f.createNull());
+    const condNull = f.createBinaryExpression( f.createIdentifier( 'v' ), SyntaxKind.ExclamationEqualsEqualsToken, f.createNull());
     const typeofV = f.createTypeOfExpression( f.createIdentifier( 'v' ));
-    const condObj = f.createBinaryExpression( typeofV, ts.SyntaxKind.EqualsEqualsEqualsToken, f.createStringLiteral( 'object' ));
-    const condOuter = f.createBinaryExpression( condNull, ts.SyntaxKind.AmpersandAmpersandToken, condObj );
+    const condObj = f.createBinaryExpression( typeofV, SyntaxKind.EqualsEqualsEqualsToken, f.createStringLiteral( 'object' ));
+    const condOuter = f.createBinaryExpression( condNull, SyntaxKind.AmpersandAmpersandToken, condObj );
 
     const typeofThen = f.createTypeOfExpression( f.createPropertyAccessExpression( f.createIdentifier( 'v' ), 'then' ));
-    const condThen = f.createBinaryExpression( typeofThen, ts.SyntaxKind.EqualsEqualsEqualsToken, f.createStringLiteral( 'function' ));
+    const condThen = f.createBinaryExpression( typeofThen, SyntaxKind.EqualsEqualsEqualsToken, f.createStringLiteral( 'function' ));
 
     const thenCall = f.createCallExpression(
         f.createPropertyAccessExpression( f.createIdentifier( 'v' ), 'then' ),
@@ -377,7 +395,7 @@ function createWithSerStatement(): ts.Statement
                 [ f.createStringLiteral( 'webergency.server.branchSerializers' ) ]
             )
         ),
-        ts.SyntaxKind.BarBarEqualsToken,
+        SyntaxKind.BarBarEqualsToken,
         f.createNewExpression( f.createIdentifier( 'WeakMap' ), undefined, [])
     );
 
@@ -386,21 +404,21 @@ function createWithSerStatement(): ts.Statement
         undefined,
         [ f.createIdentifier( 'v' ), f.createIdentifier( 's' ) ]
     );
-    const commaExpr = f.createBinaryExpression( setCall, ts.SyntaxKind.CommaToken, f.createIdentifier( 'v' ));
+    const commaExpr = f.createBinaryExpression( setCall, SyntaxKind.CommaToken, f.createIdentifier( 'v' ));
 
     const innerTernary = f.createConditionalExpression(
         condThen,
-        f.createToken( ts.SyntaxKind.QuestionToken ),
+        f.createToken( SyntaxKind.QuestionToken ),
         thenCall,
-        f.createToken( ts.SyntaxKind.ColonToken ),
+        f.createToken( SyntaxKind.ColonToken ),
         f.createParenthesizedExpression( commaExpr )
     );
 
     const outerTernary = f.createConditionalExpression(
         condOuter,
-        f.createToken( ts.SyntaxKind.QuestionToken ),
+        f.createToken( SyntaxKind.QuestionToken ),
         innerTernary,
-        f.createToken( ts.SyntaxKind.ColonToken ),
+        f.createToken( SyntaxKind.ColonToken ),
         f.createIdentifier( 'v' )
     );
 
@@ -410,7 +428,7 @@ function createWithSerStatement(): ts.Statement
         undefined,
         f.createVariableDeclarationList([
             f.createVariableDeclaration( '__withSer', undefined, undefined, arrowFn )
-        ], ts.NodeFlags.Const )
+        ], NodeFlags.Const )
     );
 }
 
@@ -418,9 +436,9 @@ function createWithSerStatement(): ts.Statement
  * The AOT emit: `Symbol.for( 'webergency.server.*' )` metadata written onto every class the
  * analysis pass recognised, so the runtime needs no reflection and no decorator side effects.
  */
-function metadataAppends( registry: ProjectRegistry, fileName: string, fileEndpoints: readonly any[]): ts.Statement[]
+function metadataAppends( registry: ProjectRegistry, fileName: string, fileEndpoints: readonly any[]): any[]
 {
-    const appends: ts.Statement[] = [];
+    const appends: any[] = [];
     const endpointsByController = new Map<string, any[]>();
 
     for( const ep of fileEndpoints )
@@ -471,10 +489,10 @@ function metadataAppends( registry: ProjectRegistry, fileName: string, fileEndpo
             symbolAssign(
                 name,
                 'webergency.server.controller',
-                ts.factory.createObjectLiteralExpression([
-                    ts.factory.createPropertyAssignment(
+                factory.createObjectLiteralExpression([
+                    factory.createPropertyAssignment(
                         'endpoints',
-                        ts.factory.createArrayLiteralExpression(
+                        factory.createArrayLiteralExpression(
                             endpoints.map( ep => objectToExpression( ep )),
                             true
                         )
@@ -489,11 +507,11 @@ function metadataAppends( registry: ProjectRegistry, fileName: string, fileEndpo
     {
         if( info.path !== fileName ){ continue }
 
-        const props: ts.ObjectLiteralElementLike[] = [];
+        const props: any[] = [];
 
         if( info.global )
         {
-            props.push( ts.factory.createPropertyAssignment( 'global', ts.factory.createTrue()));
+            props.push( factory.createPropertyAssignment( 'global', factory.createTrue()));
         }
 
         for( const key of [ 'controllers', 'providers', 'guards', 'interceptors', 'imports', 'exports' ] as const )
@@ -503,24 +521,24 @@ function metadataAppends( registry: ProjectRegistry, fileName: string, fileEndpo
             if( !names || names.length === 0 ){ continue }
 
             props.push(
-                ts.factory.createPropertyAssignment(
+                factory.createPropertyAssignment(
                     key,
-                    ts.factory.createArrayLiteralExpression( names, true )
+                    factory.createArrayLiteralExpression( names, true )
                 )
             );
         }
 
         if( info.files !== undefined )
         {
-            props.push( ts.factory.createPropertyAssignment( 'files', objectToExpression( info.files )));
+            props.push( factory.createPropertyAssignment( 'files', objectToExpression( info.files )));
         }
 
         if( info.reviver !== undefined )
         {
-            props.push( ts.factory.createPropertyAssignment( 'reviver', objectToExpression( info.reviver )));
+            props.push( factory.createPropertyAssignment( 'reviver', objectToExpression( info.reviver )));
         }
 
-        appends.push( symbolAssign( name, 'webergency.server.module', ts.factory.createObjectLiteralExpression( props, true )));
+        appends.push( symbolAssign( name, 'webergency.server.module', factory.createObjectLiteralExpression( props, true )));
     }
 
     return appends;
@@ -543,16 +561,17 @@ interface ProgramAnalysis {
  * Emission stays per file because controller modules cannot import validators from each
  * other without risking cycles between them.
  */
-const analyses = new WeakMap<ts.Program, ProgramAnalysis>();
+const analyses = new WeakMap<object, ProgramAnalysis>();
 
-function analysisFor( program: ts.Program ): ProgramAnalysis
+function analysisFor( program: any ): ProgramAnalysis
 {
-    let analysis = analyses.get( program );
+    const key = getProgramCacheKey( program );
+    let analysis = analyses.get( key );
 
     if( !analysis )
     {
         analysis = { registry : createRegistry(), endpointsByFile : new Map() };
-        analyses.set( program, analysis );
+        analyses.set( key, analysis );
     }
 
     return analysis;
@@ -563,28 +582,28 @@ function analysisFor( program: ts.Program ): ProgramAnalysis
  * @param extras when the host supports it, decorator problems are reported as diagnostics
  *        instead of thrown, so a build shows `error TS90001` and exits non-zero like tsc.
  */
-export default function compilerPlugin( program: ts.Program, pluginConfig?: unknown, extras?: PluginExtras ) 
+export default function compilerPlugin( program: any, pluginConfig?: unknown, extras?: PluginExtras ) 
 {
     // Binding the program sets node parent pointers, without which node.getText() below
     // cannot reach its source file.
-    program.getTypeChecker();
+    getProgramChecker( program );
 
-    return ( context: ts.TransformationContext ) => 
+    return ( context?: any ) => 
     {
-        return ( sourceFile: ts.SourceFile ) => 
+        return ( sourceFile: any ) => 
         {
             // 1. Check if the file has any class with a framework decorator or standalone Guard/Interceptor
             let shouldProcess = false;
-            const checkNode = ( node: ts.Node ) => 
+            const checkNode = ( node: any ) => 
             {
-                if( ts.isClassDeclaration( node ) && isRelevantSourceClass( node )) 
+                if( isClassDeclaration( node ) && isRelevantSourceClass( node )) 
                 {
                     shouldProcess = true;
                 }
 
                 if( !shouldProcess ) 
                 {
-                    ts.forEachChild( node, checkNode );
+                    forEachChild( node, checkNode );
                 }
             };
             checkNode( sourceFile );
@@ -629,19 +648,19 @@ export default function compilerPlugin( program: ts.Program, pluginConfig?: unkn
                 ...mergedStatements.slice( insertIndex )
             ];
 
-            return ts.factory.updateSourceFile( transformedSourceFile, finalStatements );
+            return factory.updateSourceFile( transformedSourceFile, finalStatements );
         };
     };
 }
 
 /** Metadata assignments go after the last class declaration but before runtime statements. */
-function findInsertionIndex( statements: readonly ts.Statement[]): number 
+function findInsertionIndex( statements: readonly any[]): number 
 {
     let lastClassIndex = -1;
 
     for( let i = 0; i < statements.length; i++ ) 
     {
-        if( ts.isClassDeclaration( statements[i])) 
+        if( isClassDeclaration( statements[i])) 
         {
             lastClassIndex = i;
         }
@@ -653,18 +672,18 @@ function findInsertionIndex( statements: readonly ts.Statement[]): number
     {
         const s = statements[i];
 
-        if( ts.isImportDeclaration( s ) || ts.isInterfaceDeclaration( s ) || ts.isTypeAliasDeclaration( s )) 
+        if( isImportDeclaration( s ) || isInterfaceDeclaration( s ) || isTypeAliasDeclaration( s )) 
         {
             continue;
         }
 
-        if( ts.isVariableStatement( s )) 
+        if( isVariableStatement( s )) 
         {
             let isPrependedVar = true;
 
             for( const decl of s.declarationList.declarations ) 
             {
-                if( ts.isIdentifier( decl.name )) 
+                if( isIdentifier( decl.name )) 
                 {
                     const text = decl.name.text;
 
@@ -693,16 +712,16 @@ function findInsertionIndex( statements: readonly ts.Statement[]): number
     return statements.length;
 }
 
-function bindingPatternHasName( pattern: ts.BindingName, name: string ): boolean
+function bindingPatternHasName( pattern: any, name: string ): boolean
 {
-    if( ts.isIdentifier( pattern ))
+    if( isIdentifier( pattern ))
     {
         return pattern.text === name;
     }
 
     for( const element of pattern.elements )
     {
-        if( ts.isOmittedExpression( element )){ continue }
+        if( isOmittedExpression( element )){ continue }
 
         if( bindingPatternHasName( element.name, name ))
         {
@@ -713,11 +732,11 @@ function bindingPatternHasName( pattern: ts.BindingName, name: string ): boolean
     return false;
 }
 
-function hasVariableDeclaration( statements: readonly ts.Statement[], name: string ): boolean 
+function hasVariableDeclaration( statements: readonly any[], name: string ): boolean 
 {
     for( const statement of statements ) 
     {
-        if( ts.isVariableStatement( statement )) 
+        if( isVariableStatement( statement )) 
         {
             for( const decl of statement.declarationList.declarations ) 
             {
@@ -727,7 +746,7 @@ function hasVariableDeclaration( statements: readonly ts.Statement[], name: stri
                 }
             }
         }
-        else if( ts.isImportDeclaration( statement ))
+        else if( isImportDeclaration( statement ))
         {
             const clause = statement.importClause;
 
@@ -742,12 +761,12 @@ function hasVariableDeclaration( statements: readonly ts.Statement[], name: stri
 
             if( !bindings ){ continue }
 
-            if( ts.isNamespaceImport( bindings ) && bindings.name.text === name )
+            if( isNamespaceImport( bindings ) && bindings.name.text === name )
             {
                 return true;
             }
 
-            if( ts.isNamedImports( bindings ))
+            if( isNamedImports( bindings ))
             {
                 for( const spec of bindings.elements )
                 {
@@ -758,7 +777,7 @@ function hasVariableDeclaration( statements: readonly ts.Statement[], name: stri
                 }
             }
         }
-        else if(( ts.isFunctionDeclaration( statement ) || ts.isClassDeclaration( statement )) && statement.name?.text === name )
+        else if(( isFunctionDeclaration( statement ) || isClassDeclaration( statement )) && statement.name?.text === name )
         {
             return true;
         }
@@ -767,19 +786,19 @@ function hasVariableDeclaration( statements: readonly ts.Statement[], name: stri
     return false;
 }
 
-function hasNamespaceImport( statements: readonly ts.Statement[], name: string, moduleName: string ): boolean
+function hasNamespaceImport( statements: readonly any[], name: string, moduleName: string ): boolean
 {
     for( const statement of statements )
     {
-        if( !ts.isImportDeclaration( statement )){ continue }
+        if( !isImportDeclaration( statement )){ continue }
 
-        if( !ts.isStringLiteral( statement.moduleSpecifier )){ continue }
+        if( !isStringLiteral( statement.moduleSpecifier )){ continue }
 
         if( statement.moduleSpecifier.text !== moduleName ){ continue }
 
         const bindings = statement.importClause?.namedBindings;
 
-        if( bindings && ts.isNamespaceImport( bindings ) && bindings.name.text === name )
+        if( bindings && isNamespaceImport( bindings ) && bindings.name.text === name )
         {
             return true;
         }

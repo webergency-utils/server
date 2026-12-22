@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import ts from '../src/compiler/ts.js';
+import {
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    emitWithBeforeFactories,
+    withCompatProgram
+} from './helpers/compiler.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -195,44 +201,44 @@ export class StrictBranchController
         const registry = createRegistry();
         const serverRoot = path.resolve( __dirname, '../src/index.ts' );
 
-        const program = ts.createProgram([ serverRoot, tempTsFile ], {
-            experimentalDecorators : true,
-            target                 : ts.ScriptTarget.ES2022,
-            module                 : ts.ModuleKind.NodeNext,
-            moduleResolution       : ts.ModuleResolutionKind.NodeNext,
-            skipLibCheck           : true
-        });
-
-        const source = program.getSourceFile( tempTsFile );
-
-        if( !source )
-        {
-            throw new Error( `Could not find source file: ${tempTsFile}` );
-        }
-
-        program.emit(
-            source,
-            ( fileName, data ) =>
-            {
-                fs.writeFileSync( tempJsFile, data );
-            },
-            undefined,
-            false,
-            {
-                before : [ compilerPlugin( program ) ]
-            }
-        );
-
-        const analyzer = transformer( program, registry )({} as any );
-        analyzer( source );
-
         const swaggerOutputDir = path.resolve( __dirname, 'scratch-swagger' );
 
-        if( !fs.existsSync( swaggerOutputDir ))
+        withCompatProgram([ serverRoot, tempTsFile ], {
+            experimentalDecorators : true,
+            target                 : ScriptTarget.ES2022,
+            module                 : ModuleKind.NodeNext,
+            moduleResolution       : ModuleResolutionKind.NodeNext,
+            skipLibCheck           : true
+        }, ( compatProgram ) =>
         {
-            fs.mkdirSync( swaggerOutputDir, { recursive : true });
-        }
-        SwaggerSpecGenerator.generate( registry, program, swaggerOutputDir );
+            const source = compatProgram.getSourceFile( tempTsFile );
+
+            if( !source )
+            {
+                throw new Error( `Could not find source file: ${tempTsFile}` );
+            }
+
+            emitWithBeforeFactories(
+                compatProgram,
+                [ compilerPlugin( compatProgram ) ],
+                {
+                    files     : [ tempTsFile ],
+                    writeFile : ( _fileName, data ) =>
+                    {
+                        fs.writeFileSync( tempJsFile, data );
+                    }
+                }
+            );
+
+            const analyzer = transformer( compatProgram, registry )({} as any );
+            analyzer( source );
+
+            if( !fs.existsSync( swaggerOutputDir ))
+            {
+                fs.mkdirSync( swaggerOutputDir, { recursive : true });
+            }
+            SwaggerSpecGenerator.generate( registry, compatProgram, swaggerOutputDir );
+        });
         swaggerSpec = JSON.parse( fs.readFileSync( path.join( swaggerOutputDir, 'swagger.json' ), 'utf8' ));
 
         const targetUrl = pathToFileURL( tempJsFile );

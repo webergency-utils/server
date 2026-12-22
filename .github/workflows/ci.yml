@@ -61,6 +61,60 @@ jobs:
           files: coverage/lcov.info
           fail_ci_if_error: true
 
+  test-ts-versions:
+    name: TypeScript ${{ matrix.typescript-version }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        typescript-version: [ '6', '7.1' ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install TypeScript ${{ matrix.typescript-version }}
+        run: |
+          rm -rf /tmp/ts-swap
+          mkdir -p /tmp/ts-swap
+          npm install --prefix /tmp/ts-swap --no-save "typescript@${{ matrix.typescript-version }}"
+          rm -rf node_modules/typescript node_modules/@typescript/typescript-*
+          cp -R /tmp/ts-swap/node_modules/typescript node_modules/typescript
+          if [ -d /tmp/ts-swap/node_modules/@typescript ]; then
+            mkdir -p node_modules/@typescript
+            cp -R /tmp/ts-swap/node_modules/@typescript/. node_modules/@typescript/
+          fi
+          rm -rf /tmp/ts-swap
+          node -p "'Installed TypeScript ' + require('./node_modules/typescript/package.json').version"
+
+      - name: Build package (TypeScript ${{ matrix.typescript-version }})
+        run: |
+          if [ "${{ matrix.typescript-version }}" = "7.1" ]; then
+            # tsup v9's internal dts bundler calls classic ts.parseJsonConfigFileContent (TS 5/6 only).
+            # webergency-tsc emits ESM + .d.ts natively on TS 7.1, and tsup emits CJS bundles.
+            npm run clean && npm run build:esm && npx tsup --no-dts
+          else
+            npm run build
+          fi
+
+      - name: Run tests (TypeScript ${{ matrix.typescript-version }})
+        run: npx vitest run
+
+      - name: Run runtime smoke test (TypeScript ${{ matrix.typescript-version }})
+        run: npm run test:runtime:smoke
+
   bench:
     name: Benchmarks (non-gating)
     runs-on: ubuntu-latest

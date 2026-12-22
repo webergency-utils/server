@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import ts from '../src/compiler/ts.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import {
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    emitWithBeforeFactories,
+    withCompatProgram
+} from './helpers/compiler.js';
 import {
     collectBeforePluginIds,
     createBeforeTransformers,
@@ -98,28 +104,26 @@ describe( 'createBeforeTransformers', () =>
 
         try
         {
-            const options: ts.CompilerOptions =
+            const options: Record<string, any> =
             {
-                target                 : ts.ScriptTarget.ES2022,
-                module                 : ts.ModuleKind.CommonJS,
-                moduleResolution       : ts.ModuleResolutionKind.Node10,
+                target                 : ScriptTarget.ES2022,
+                module                 : ModuleKind.CommonJS,
+                moduleResolution       : ModuleResolutionKind.Node10,
                 skipLibCheck           : true,
                 experimentalDecorators : true,
                 outDir                 : path.join( dir, 'out' )
             };
             let emitted = '';
-            const host = ts.createCompilerHost( options );
-            host.writeFile = ( _name, data ) => { emitted = data };
-            const program = ts.createProgram([file], options, host );
 
             // Act
-            program.emit(
-                undefined,
-                host.writeFile,
-                undefined,
-                undefined,
-                { before : createBeforeTransformers( program, undefined, [], dir ) }
-            );
+            withCompatProgram([file], options, ( compatProgram ) =>
+            {
+                emitWithBeforeFactories(
+                    compatProgram,
+                    createBeforeTransformers( compatProgram, undefined, [], dir ),
+                    { writeFile : ( _name, data ) => { emitted = data } }
+                );
+            });
 
             // Assert
             expect( emitted ).toContain( '__val_' );

@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import ts from 'typescript';
+import {
+    parseSourceText,
+    isMethodDeclaration
+} from '@webergency-utils/typechecker/ts-compat';
+import {
+    ScriptKind,
+    ScriptTarget,
+    forEachChild,
+    getDecorators,
+    isClassDeclaration,
+    isVariableStatement
+} from './helpers/compiler.js';
 import
 {
     HTTP_METHOD_DECORATORS,
@@ -18,37 +29,37 @@ import
 
 function parseSource( source: string )
 {
-    return ts.createSourceFile( 'fixture.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS );
+    return parseSourceText( 'fixture.ts', source, ScriptTarget.Latest, ScriptKind.TS ).sourceFile;
 }
 
 function classDecorators( source: string )
 {
     const sourceFile = parseSource( source );
-    let classDecl: ts.ClassDeclaration | undefined;
+    let classDecl: any | undefined;
 
-    ts.forEachChild( sourceFile, ( node ) =>
+    forEachChild( sourceFile, ( node ) =>
     {
-        if( ts.isClassDeclaration( node ))
+        if( isClassDeclaration( node ))
         {
             classDecl = node;
         }
     });
 
-    return { decorators : ts.getDecorators( classDecl! ), sourceFile };
+    return { decorators : getDecorators( classDecl! ), sourceFile };
 }
 
 function methodDecorators( source: string )
 {
     const sourceFile = parseSource( source );
-    let method: ts.MethodDeclaration | undefined;
+    let method: any | undefined;
 
-    ts.forEachChild( sourceFile, ( node ) =>
+    forEachChild( sourceFile, ( node ) =>
     {
-        if( ts.isClassDeclaration( node ))
+        if( isClassDeclaration( node ))
         {
             for( const member of node.members )
             {
-                if( ts.isMethodDeclaration( member ))
+                if( isMethodDeclaration( member ))
                 {
                     method = member;
                 }
@@ -56,17 +67,17 @@ function methodDecorators( source: string )
         }
     });
 
-    return { decorators : ts.getDecorators( method! ), sourceFile };
+    return { decorators : getDecorators( method! ), sourceFile };
 }
 
-function firstArgExpression( source: string ): { expr : ts.Expression, sourceFile : ts.SourceFile }
+function firstArgExpression( source: string ): { expr : any, sourceFile : any }
 {
     const sourceFile = parseSource( `const x = ${source};` );
-    let expr: ts.Expression | undefined;
+    let expr: any | undefined;
 
-    ts.forEachChild( sourceFile, ( node ) =>
+    forEachChild( sourceFile, ( node ) =>
     {
-        if( ts.isVariableStatement( node ))
+        if( isVariableStatement( node ))
         {
             const init = node.declarationList.declarations[0].initializer;
 

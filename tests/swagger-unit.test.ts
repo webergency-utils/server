@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import ts from '../src/compiler/ts.js';
+import { ModuleKind, ScriptTarget, withCompatProgram } from './helpers/compiler.js';
 import { createRegistry } from '../src/compiler/transformer.js';
 import { SwaggerSpecGenerator } from '../src/compiler/swagger.js';
 
@@ -40,14 +40,8 @@ describe( 'SwaggerSpecGenerator unit', () =>
             }
         ` );
 
-        const program = ts.createProgram([ ctrlPath ], {
-            target       : ts.ScriptTarget.ES2022,
-            module       : ts.ModuleKind.ESNext,
-            skipLibCheck : true,
-            strict       : true
-        });
         const registry = createRegistry();
-        registry.controllers.set( 'DocController', { path : ctrlPath, injections : new Map() });
+        registry.controllers.set( 'DocController', { path : ctrlPath });
         registry.endpoints.push(
             {
                 controller : 'DocController',
@@ -131,7 +125,15 @@ describe( 'SwaggerSpecGenerator unit', () =>
         vi.spyOn( console, 'log' ).mockImplementation(() => {});
 
         // Act
-        SwaggerSpecGenerator.generate( registry, program, dir );
+        withCompatProgram([ ctrlPath ], {
+            target       : ScriptTarget.ES2022,
+            module       : ModuleKind.ESNext,
+            skipLibCheck : true,
+            strict       : true
+        }, ( compatProgram ) =>
+        {
+            SwaggerSpecGenerator.generate( registry, compatProgram, dir );
+        });
 
         // Assert
         const spec = JSON.parse( fs.readFileSync( path.join( dir, 'swagger.json' ), 'utf8' ));

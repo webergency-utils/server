@@ -4,14 +4,22 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import ts from '../src/compiler/ts.js';
+import {
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    runTransformFactories,
+    transformAndPrint,
+    transpileToEsm,
+    withCompatProgram
+} from './helpers/compiler.js';
 import compilerPlugin, { SwaggerSpecGenerator, createRegistry, transformer } from '../src/compiler/transformer.js';
 import { resolve as registerResolve, load as registerLoad, getProgramFor } from '../src/compiler/register.js';
 import { Server } from '../src/server.js';
 
 function compileMultiFileProgram(
     files       : Record<string, string>,
-    diagnostics?: ts.Diagnostic[],
+    diagnostics?: any[],
     withSwagger = false
 ): { outputs : Record<string, string>, swagger? : Record<string, unknown> }
 {
@@ -26,50 +34,49 @@ function compileMultiFileProgram(
 
     try
     {
-        const program = ts.createProgram( writtenPaths, {
-            target                 : ts.ScriptTarget.ES2022,
-            module                 : ts.ModuleKind.NodeNext,
-            moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+        return withCompatProgram( writtenPaths, {
+            target                 : ScriptTarget.ES2022,
+            module                 : ModuleKind.NodeNext,
+            moduleResolution       : ModuleResolutionKind.NodeNext,
             skipLibCheck           : true,
             experimentalDecorators : true
-        });
-
-        const registry = createRegistry();
-        const extras = diagnostics
-            ? { addDiagnostic : ( d: ts.Diagnostic ) => { diagnostics.push( d ) } }
-            : undefined;
-        const plugin = compilerPlugin( program, { registry }, extras );
-        const printer = ts.createPrinter();
-        const outputs: Record<string, string> = {};
-
-        for( const [ idx, name ] of Object.keys( files ).entries())
+        }, ( compatProgram, session ) =>
         {
-            const sf = program.getSourceFile( writtenPaths[idx]);
+            const registry = createRegistry();
+            const extras = diagnostics
+                ? { addDiagnostic : ( d: any ) => { diagnostics.push( d ) } }
+                : undefined;
+            const plugin = compilerPlugin( compatProgram, { registry }, extras );
+            const outputs: Record<string, string> = {};
 
-            if( !sf ) { throw new Error( `Missing source file ${name}` ) }
-
-            const res = ts.transform( sf, [plugin]);
-            outputs[name] = printer.printFile( res.transformed[0]);
-        }
-
-        let swagger: Record<string, unknown> | undefined;
-
-        if( swaggerDir )
-        {
-            const analysisPass = transformer( program, registry );
-
-            for( const idx of Object.keys( files ).keys())
+            for( const [ idx, name ] of Object.keys( files ).entries())
             {
-                const sf = program.getSourceFile( writtenPaths[idx]);
+                const sf = compatProgram.getSourceFile( writtenPaths[idx]);
 
-                if( sf ) { ts.transform( sf, [analysisPass]) }
+                if( !sf ) { throw new Error( `Missing source file ${name}` ) }
+
+                outputs[name] = transformAndPrint( session, sf, [plugin]);
             }
 
-            SwaggerSpecGenerator.generate( registry, program, swaggerDir );
-            swagger = JSON.parse( fs.readFileSync( path.join( swaggerDir, 'swagger.json' ), 'utf8' ));
-        }
+            let swagger: Record<string, unknown> | undefined;
 
-        return { outputs, swagger };
+            if( swaggerDir )
+            {
+                const analysisPass = transformer( compatProgram, registry );
+
+                for( const idx of Object.keys( files ).keys())
+                {
+                    const sf = compatProgram.getSourceFile( writtenPaths[idx]);
+
+                    if( sf ) { runTransformFactories( sf, [analysisPass]) }
+                }
+
+                SwaggerSpecGenerator.generate( registry, compatProgram, swaggerDir );
+                swagger = JSON.parse( fs.readFileSync( path.join( swaggerDir, 'swagger.json' ), 'utf8' ));
+            }
+
+            return { outputs, swagger };
+        });
     }
     finally
     {
@@ -140,13 +147,7 @@ describe( 'Compiler, Register, CLI & OpenAPI Audit Fixes (#1–#8 & S1)', () =>
         `;
 
         const { outputs } = compileMultiFileProgram({ [tsName] : source });
-        const jsOut = ts.transpileModule( outputs[tsName], {
-            compilerOptions : {
-                target                 : ts.ScriptTarget.ES2022,
-                module                 : ts.ModuleKind.ES2022,
-                experimentalDecorators : true
-            }
-        }).outputText;
+        const jsOut = transpileToEsm( outputs[tsName]);
         fs.writeFileSync( jsPath, jsOut );
 
         try

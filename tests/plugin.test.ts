@@ -1,37 +1,45 @@
 import { describe, it, expect } from 'vitest';
-import ts from '../src/compiler/ts.js';
+import {
+    DiagnosticCategory,
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    emitWithBeforeFactories,
+    transformAndPrint,
+    withCompatProgram
+} from './helpers/compiler.js';
+import { flattenDiagnosticMessage } from '../src/compiler/compat.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import compilerPlugin from '../src/compiler/transformer.js';
 
 describe( 'TypeScript Compiler Plugin Transformer', () =>
 {
-    function compileAndTransform( sourceCode: string, diagnostics?: ts.Diagnostic[]): string
+    function compileAndTransform( sourceCode: string, diagnostics?: any[]): string
     {
         const tempFile = path.resolve( './temp_test_controller.ts' );
         fs.writeFileSync( tempFile, sourceCode );
 
         try
         {
-            const program = ts.createProgram([tempFile], {
-                target                 : ts.ScriptTarget.ES2022,
-                module                 : ts.ModuleKind.NodeNext,
-                moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+            return withCompatProgram([tempFile], {
+                target                 : ScriptTarget.ES2022,
+                module                 : ModuleKind.NodeNext,
+                moduleResolution       : ModuleResolutionKind.NodeNext,
                 skipLibCheck           : true,
                 experimentalDecorators : true
+            }, ( compatProgram, session ) =>
+            {
+                const sourceFile = compatProgram.getSourceFile( tempFile );
+
+                if( !sourceFile ) { throw new Error( 'Could not load source file' ) }
+
+                const extras = diagnostics
+                    ? { addDiagnostic : ( d: any ) => { diagnostics.push( d ) }}
+                    : undefined;
+
+                return transformAndPrint( session, sourceFile, [compilerPlugin( compatProgram, undefined, extras )]);
             });
-
-            const sourceFile = program.getSourceFile( tempFile );
-
-            if( !sourceFile ) { throw new Error( 'Could not load source file' ) }
-
-            const extras = diagnostics
-                ? { addDiagnostic : ( d: ts.Diagnostic ) => { diagnostics.push( d ) }}
-                : undefined;
-            const result = ts.transform( sourceFile, [compilerPlugin( program, undefined, extras )]);
-            const printer = ts.createPrinter();
-
-            return printer.printFile( result.transformed[0]);
         }
         finally
         {
@@ -54,27 +62,27 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
 
         try
         {
-            const program = ts.createProgram( written, {
-                target                 : ts.ScriptTarget.ES2022,
-                module                 : ts.ModuleKind.NodeNext,
-                moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+            return withCompatProgram( written, {
+                target                 : ScriptTarget.ES2022,
+                module                 : ModuleKind.NodeNext,
+                moduleResolution       : ModuleResolutionKind.NodeNext,
                 skipLibCheck           : true,
                 experimentalDecorators : true
-            });
-            const plugin = compilerPlugin( program );
-            const printer = ts.createPrinter();
-            const output: Record<string, string> = {};
-
-            for( const [ index, name ] of Object.keys( files ).entries())
+            }, ( compatProgram, session ) =>
             {
-                const sourceFile = program.getSourceFile( written[index]);
+                const plugin = compilerPlugin( compatProgram );
+                const output: Record<string, string> = {};
 
-                if( !sourceFile ) { throw new Error( `Could not load ${name}` ) }
-                const result = ts.transform( sourceFile, [plugin]);
-                output[name] = printer.printFile( result.transformed[0]);
-            }
+                for( const [ index, name ] of Object.keys( files ).entries())
+                {
+                    const sourceFile = compatProgram.getSourceFile( written[index]);
 
-            return output;
+                    if( !sourceFile ) { throw new Error( `Could not load ${name}` ) }
+                    output[name] = transformAndPrint( session, sourceFile, [plugin]);
+                }
+
+                return output;
+            });
         }
         finally
         {
@@ -589,17 +597,17 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
         head() { return 'not void' }
       }
     `;
-        const diagnostics: ts.Diagnostic[] = [];
+        const diagnostics: any[] = [];
 
         const compiled = compileAndTransform( code, diagnostics );
 
         expect( compiled ).toContain( 'Symbol.for("webergency.server.controller")' );
         expect( diagnostics ).toHaveLength( 2 );
-        expect( diagnostics.every( d => d.category === ts.DiagnosticCategory.Error )).toBe( true );
+        expect( diagnostics.every( d => d.category === DiagnosticCategory.Error )).toBe( true );
         expect( diagnostics.every( d => d.source === 'webergency' )).toBe( true );
         expect( diagnostics.map( d => d.code )).toEqual([ 90001, 90003 ]);
         expect( diagnostics[0].file?.fileName ).toContain( 'temp_test_controller.ts' );
-        expect( ts.flattenDiagnosticMessageText( diagnostics[1].messageText, '\n' ))
+        expect( flattenDiagnosticMessage( diagnostics[1].messageText, '\n' ))
             .toMatch( /must return void or Promise<void>/ );
     });
 
@@ -768,7 +776,7 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
     });
 
     /** Full JS emit — import aliases must appear in Symbol.for module metadata, not bare names. */
-    function emitFiles( files: Record<string, string>, extraOptions: ts.CompilerOptions = {}): Record<string, string>
+    function emitFiles( files: Record<string, string>, extraOptions: Record<string, any> = {}): Record<string, string>
     {
         const names = Object.keys( files );
         const written = names.map( name => path.resolve( `./${name}` ));
@@ -781,31 +789,31 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
 
         try
         {
-            const options: ts.CompilerOptions =
+            const options: Record<string, any> =
             {
-                target                 : ts.ScriptTarget.ES2022,
-                module                 : ts.ModuleKind.CommonJS,
-                moduleResolution       : ts.ModuleResolutionKind.Node10,
+                target                 : ScriptTarget.ES2022,
+                module                 : ModuleKind.CommonJS,
+                moduleResolution       : ModuleResolutionKind.Node10,
                 skipLibCheck           : true,
                 experimentalDecorators : true,
                 outDir,
                 ...extraOptions
             };
             const outputs: Record<string, string> = {};
-            const host = ts.createCompilerHost( options );
-            host.writeFile = ( fileName, data ) =>
+
+            withCompatProgram( written, options, ( compatProgram ) =>
             {
-                outputs[path.basename( fileName )] = data;
-            };
-            const program = ts.createProgram( written, options, host );
-            const plugin = compilerPlugin( program );
-            program.emit(
-                undefined,
-                host.writeFile,
-                undefined,
-                undefined,
-                { before : [plugin as unknown as ts.TransformerFactory<ts.SourceFile>] }
-            );
+                emitWithBeforeFactories(
+                    compatProgram,
+                    [compilerPlugin( compatProgram )],
+                    {
+                        writeFile : ( fileName, data ) =>
+                        {
+                            outputs[path.basename( fileName )] = data;
+                        }
+                    }
+                );
+            });
 
             return outputs;
         }

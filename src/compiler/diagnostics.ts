@@ -1,4 +1,11 @@
-import ts from 'typescript';
+import {
+    DiagnosticCategory,
+    getLineAndCharacterOfPosition,
+    getNodeStart,
+    getNodeWidth,
+    getSourceFileOfNode
+} from '@webergency-utils/typechecker/ts-compat';
+import { flattenDiagnosticMessage } from './compat.js';
 
 /**
  * Codes are ours, not TypeScript's; they sit well above the compiler's range so a reader
@@ -13,30 +20,41 @@ export const DiagnosticCode = {
     DI_VISIBILITY     : 90006
 } as const;
 
-export type DiagnosticSink = ( diagnostic: ts.Diagnostic ) => void;
+export type DiagnosticLike =
+    {
+        file?       : any
+        start?      : number
+        length?     : number
+        messageText : any
+        category    : number
+        code        : number
+        source?     : string
+    };
+
+export type DiagnosticSink = ( diagnostic: DiagnosticLike ) => void;
 
 /**
- * Collects compile problems as `ts.Diagnostic` so a host can print them the way tsc does.
+ * Collects compile problems as diagnostics so a host can print them the way tsc does.
  *
  * Hosts that understand diagnostics (webergency-tsc, ts-patch) pass a sink and get normal
  * `file:line:col - error TS90001` output. Hosts that do not (the dev-time `register` loader,
- * a bare `ts.transform`) see `throwIfErrors()` raise the same messages, so a mistake is
+ * a bare transform) see `throwIfErrors()` raise the same messages, so a mistake is
  * never silently compiled away.
  */
 export class DiagnosticReporter
 {
-    private readonly collected : ts.Diagnostic[] = [];
+    private readonly collected : DiagnosticLike[] = [];
 
     public constructor( private readonly sink?: DiagnosticSink ) {}
 
-    public get diagnostics(): readonly ts.Diagnostic[]
+    public get diagnostics(): readonly DiagnosticLike[]
     {
         return this.collected;
     }
 
-    public get errors(): ts.Diagnostic[]
+    public get errors(): DiagnosticLike[]
     {
-        return this.collected.filter( d => d.category === ts.DiagnosticCategory.Error );
+        return this.collected.filter( d => d.category === DiagnosticCategory.Error );
     }
 
     /** True when a host is printing diagnostics itself, so nothing needs to be thrown. */
@@ -45,23 +63,23 @@ export class DiagnosticReporter
         return this.sink !== undefined;
     }
 
-    public error( node: ts.Node, code: number, messageText: string ): void
+    public error( node: any, code: number, messageText: string ): void
     {
-        this.add( node, code, messageText, ts.DiagnosticCategory.Error );
+        this.add( node, code, messageText, DiagnosticCategory.Error );
     }
 
-    public warning( node: ts.Node, code: number, messageText: string ): void
+    public warning( node: any, code: number, messageText: string ): void
     {
-        this.add( node, code, messageText, ts.DiagnosticCategory.Warning );
+        this.add( node, code, messageText, DiagnosticCategory.Warning );
     }
 
-    private add( node: ts.Node, code: number, messageText: string, category: ts.DiagnosticCategory ): void
+    private add( node: any, code: number, messageText: string, category: number ): void
     {
-        const file = node.getSourceFile();
-        const diagnostic: ts.Diagnostic = {
+        const file = getSourceFileOfNode( node );
+        const diagnostic: DiagnosticLike = {
             file,
-            start  : node.getStart(),
-            length : node.getWidth(),
+            start  : getNodeStart( node ),
+            length : getNodeWidth( node ),
             messageText,
             category,
             code,
@@ -77,11 +95,11 @@ export class DiagnosticReporter
     {
         return this.errors.map(( d ) =>
         {
-            const message = ts.flattenDiagnosticMessageText( d.messageText, '\n' );
+            const message = flattenDiagnosticMessage( d.messageText, '\n' );
 
             if( !d.file || d.start === undefined ) { return `[Compile Error] ${message}` }
 
-            const { line, character } = d.file.getLineAndCharacterOfPosition( d.start );
+            const { line, character } = getLineAndCharacterOfPosition( d.file, d.start );
 
             return `[Compile Error] ${d.file.fileName}:${line + 1}:${character + 1} - ${message}`;
         }).join( '\n' );

@@ -1,4 +1,9 @@
-import ts from 'typescript';
+import {
+    ScriptTarget,
+    SyntaxKind,
+    factory,
+    parseSourceText
+} from '@webergency-utils/typechecker/ts-compat';
 import { detachGeneratedExpression } from './detach-generated.js';
 
 const HASH_IDENT_KEYS: Record<string, string> = {
@@ -10,59 +15,67 @@ const HASH_IDENT_KEYS: Record<string, string> = {
 };
 
 /** Rebuild a parsed decorator value as an expression, restoring `__raw_code__` verbatim. */
-export function objectToExpression( obj: any ): ts.Expression 
+export function objectToExpression( obj: any ): any
 {
-    if( obj === null ) { return ts.factory.createNull() }
+    if( obj === null ) { return factory.createNull() }
 
-    if( obj === undefined ) { return ts.factory.createIdentifier( 'undefined' ) }
+    if( obj === undefined ) { return factory.createIdentifier( 'undefined' ) }
 
-    if( typeof obj === 'string' ) { return ts.factory.createStringLiteral( obj ) }
+    if( typeof obj === 'string' ) { return factory.createStringLiteral( obj ) }
 
     if( typeof obj === 'number' )
     {
         return obj < 0
-            ? ts.factory.createPrefixUnaryExpression( ts.SyntaxKind.MinusToken, ts.factory.createNumericLiteral( String( -obj )))
-            : ts.factory.createNumericLiteral( String( obj ));
+            ? factory.createPrefixUnaryExpression( SyntaxKind.MinusToken, factory.createNumericLiteral( String( -obj )))
+            : factory.createNumericLiteral( String( obj ));
     }
 
-    if( typeof obj === 'boolean' ) { return obj ? ts.factory.createTrue() : ts.factory.createFalse() }
+    if( typeof obj === 'boolean' ) { return obj ? factory.createTrue() : factory.createFalse() }
 
-    if( Array.isArray( obj )) 
+    if( Array.isArray( obj ))
     {
-        return ts.factory.createArrayLiteralExpression( obj.map( item => objectToExpression( item )));
+        return factory.createArrayLiteralExpression( obj.map( item => objectToExpression( item )));
     }
 
-    if( typeof obj === 'object' ) 
+    if( typeof obj === 'object' )
     {
-        if( typeof obj.__raw_code__ === 'string' ) 
+        if( typeof obj.__raw_code__ === 'string' )
         {
-            const tempSourceFile = ts.createSourceFile( 'temp_ast.ts', `(${obj.__raw_code__})`, ts.ScriptTarget.Latest, true );
-            const statement = tempSourceFile.statements[0] as ts.ExpressionStatement;
+            const handle = parseSourceText( 'temp_ast.ts', `(${obj.__raw_code__})`, ScriptTarget.Latest );
 
-            return detachGeneratedExpression( statement.expression );
+            try
+            {
+                const statement = handle.sourceFile.statements[0] as any;
+
+                return detachGeneratedExpression( statement.expression );
+            }
+            finally
+            {
+                handle.dispose();
+            }
         }
-        const properties: ts.ObjectLiteralElementLike[] = [];
+        const properties: any[] = [];
 
-        for( const [key, value] of Object.entries( obj )) 
+        for( const [key, value] of Object.entries( obj ))
         {
             const propName = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test( key )
-                ? ts.factory.createIdentifier( key )
-                : ts.factory.createStringLiteral( key );
+                ? factory.createIdentifier( key )
+                : factory.createStringLiteral( key );
             const prefix = HASH_IDENT_KEYS[key];
 
-            if( prefix && typeof value === 'string' && value !== '' ) 
+            if( prefix && typeof value === 'string' && value !== '' )
             {
                 properties.push(
-                    ts.factory.createPropertyAssignment(
+                    factory.createPropertyAssignment(
                         propName,
-                        ts.factory.createIdentifier( `${prefix}${value}` )
+                        factory.createIdentifier( `${prefix}${value}` )
                     )
                 );
             }
-            else 
+            else
             {
                 properties.push(
-                    ts.factory.createPropertyAssignment(
+                    factory.createPropertyAssignment(
                         propName,
                         objectToExpression( value )
                     )
@@ -70,7 +83,7 @@ export function objectToExpression( obj: any ): ts.Expression
             }
         }
 
-        return ts.factory.createObjectLiteralExpression( properties, true );
+        return factory.createObjectLiteralExpression( properties, true );
     }
     throw new Error( `Unsupported object type: ${typeof obj}` );
 }

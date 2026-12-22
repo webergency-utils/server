@@ -1,5 +1,3 @@
-import ts from 'typescript';
-
 /**
  * Everything the AOT pass learns about a program: which classes exist and where, the
  * endpoints found on them, and the validator/parser/serializer expressions to emit. One
@@ -10,12 +8,12 @@ export type ModuleGraphInfo =
         path          : string
         global?       : boolean
         /** Original decorator array elements — emit must reuse these nodes so import aliases resolve. */
-        controllers?  : ts.Expression[]
-        providers?    : ts.Expression[]
-        guards?       : ts.Expression[]
-        interceptors? : ts.Expression[]
-        imports?      : ts.Expression[]
-        exports?      : ts.Expression[]
+        controllers?  : any[]
+        providers?    : any[]
+        guards?       : any[]
+        interceptors? : any[]
+        imports?      : any[]
+        exports?      : any[]
         files?        : any
         reviver?      : any
     };
@@ -27,12 +25,12 @@ export interface ProjectRegistry {
     guards       : Map<string, { path : string, params? : any[], isAsync? : boolean }>
     interceptors : Map<string, { path : string }>
     endpoints    : any[]
-    validators   : Map<string, ts.Expression>
-    parsers      : Map<string, ts.Expression>
-    serializers  : Map<string, ts.Expression>
+    validators   : Map<string, any>
+    parsers      : Map<string, any>
+    serializers  : Map<string, any>
 }
 
-export function createRegistry(): ProjectRegistry 
+export function createRegistry(): ProjectRegistry
 {
     return {
         controllers  : new Map(),

@@ -1,11 +1,19 @@
-import ts from '../../src/compiler/ts.js';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ts as ts56 } from '@webergency-utils/typechecker/ts-compat';
+import { flattenDiagnosticMessage } from '../../src/compiler/compat.js';
 import { createBeforeTransformers, readTsPatchPlugins } from '../../src/compiler/emit-transformers.js';
 import { resolveRootDir } from '../../src/compiler/root-dir.js';
+import {
+    DiagnosticCategory,
+    emitWithBeforeFactories,
+    isTs7,
+    withCompatSession
+} from '../helpers/compiler.js';
 
 const here = path.dirname( fileURLToPath( import.meta.url ));
 export const fixtureRoot = path.join( here, 'fixture' );
@@ -25,74 +33,90 @@ export function compileFixture(): void
     }
 
     const tsconfigPath = path.join( fixtureRoot, 'tsconfig.json' );
-    const configFile = ts.readConfigFile( tsconfigPath, ts.sys.readFile );
-
-    if( configFile.error )
-    {
-        throw new Error( ts.flattenDiagnosticMessageText( configFile.error.messageText, '\n' ));
-    }
-
     const configDir = path.dirname( tsconfigPath );
-    const parsed = ts.parseJsonConfigFileContent( configFile.config, ts.sys, configDir, {}, tsconfigPath );
 
-    if( parsed.errors.length )
+    withCompatSession(( session ) =>
     {
-        throw new Error( parsed.errors.map( e => ts.flattenDiagnosticMessageText( e.messageText, '\n' )).join( '\n' ));
-    }
+        const configFile = session.readConfigFile( tsconfigPath );
 
-    const options = { ...parsed.options, experimentalDecorators : parsed.options.experimentalDecorators ?? true };
-    const inferred = resolveRootDir( options.rootDir, parsed.fileNames, configDir );
-
-    if( inferred )
-    {
-        options.rootDir = inferred;
-    }
-
-    if( fs.existsSync( fixtureDist ))
-    {
-        fs.rmSync( fixtureDist, { recursive : true, force : true });
-    }
-
-    const host = ts.createCompilerHost( options );
-    const program = ts.createProgram({
-        rootNames : parsed.fileNames,
-        options,
-        host
-    });
-    const plugins = readTsPatchPlugins( configFile.config?.compilerOptions );
-    const aotDiagnostics: ts.Diagnostic[] = [];
-    const emitResult = program.emit(
-        undefined,
-        undefined,
-        undefined,
-        undefined,
+        if( configFile.error )
         {
-            before : createBeforeTransformers(
-                program,
-                { addDiagnostic : ( d ) => { aotDiagnostics.push( d as ts.Diagnostic ) } },
+            throw new Error( flattenDiagnosticMessage( configFile.error.messageText ?? configFile.error, '\n' ));
+        }
+
+        const parsed = session.parseJsonConfigFileContent( configFile.config, configDir, {}, tsconfigPath );
+
+        if( parsed.errors?.length )
+        {
+            throw new Error( parsed.errors.map(( e: any ) => flattenDiagnosticMessage( e.messageText ?? e, '\n' )).join( '\n' ));
+        }
+
+        const options = { ...parsed.options, experimentalDecorators : parsed.options.experimentalDecorators ?? true };
+        const inferred = resolveRootDir( options.rootDir, parsed.fileNames, configDir );
+
+        if( inferred )
+        {
+            options.rootDir = inferred;
+        }
+
+        if( fs.existsSync( fixtureDist ))
+        {
+            fs.rmSync( fixtureDist, { recursive : true, force : true });
+        }
+
+        const compatProgram = session.createProgram({
+            rootNames       : parsed.fileNames,
+            compilerOptions : options,
+            host            : isTs7 ? undefined : session.createCompilerHost( options )
+        });
+
+        try
+        {
+            const plugins = readTsPatchPlugins( configFile.config?.compilerOptions );
+            const aotDiagnostics: any[] = [];
+            const factories = createBeforeTransformers(
+                compatProgram,
+                { addDiagnostic : ( d ) => { aotDiagnostics.push( d ) } },
                 plugins,
                 configDir
-            )
+            );
+            const emitResult = emitWithBeforeFactories(
+                compatProgram,
+                factories,
+                isTs7
+                    ? {
+                        writeFile : ( fileName, text ) =>
+                        {
+                            fs.mkdirSync( path.dirname( fileName ), { recursive : true });
+                            fs.writeFileSync( fileName, text );
+                        }
+                    }
+                    : undefined
+            );
+            const diagnostics =
+            [
+                ...compatProgram.getPreEmitDiagnostics(),
+                ...emitResult.diagnostics,
+                ...aotDiagnostics
+            ];
+
+            if( emitResult.emitSkipped || diagnostics.some(( d: any ) => d.category === DiagnosticCategory.Error ))
+            {
+                const formatHost =
+                {
+                    getCanonicalFileName : ( f: string ) => f,
+                    getCurrentDirectory  : () => ( ts56 ? ts56.sys.getCurrentDirectory() : process.cwd()),
+                    getNewLine           : () => ( ts56 ? ts56.sys.newLine : os.EOL )
+                };
+
+                throw new Error( session.formatDiagnosticsWithColorAndContext( diagnostics, formatHost ));
+            }
         }
-    );
-    const diagnostics =
-    [
-        ...ts.getPreEmitDiagnostics( program ),
-        ...emitResult.diagnostics,
-        ...aotDiagnostics
-    ];
-
-    if( emitResult.emitSkipped || diagnostics.some( d => d.category === ts.DiagnosticCategory.Error ))
-    {
-        const formatHost: ts.FormatDiagnosticsHost =
+        finally
         {
-            getCanonicalFileName : f => f,
-            getCurrentDirectory  : () => ts.sys.getCurrentDirectory(),
-            getNewLine           : () => ts.sys.newLine
-        };
-
-        throw new Error( ts.formatDiagnosticsWithColorAndContext( diagnostics, formatHost ));
-    }
+            compatProgram.dispose();
+        }
+    });
 }
 
 export async function loadCompiledApp(): Promise<{ AppModule : any, ParseController : any }>
@@ -121,7 +145,7 @@ export function allocatePort(): Promise<number>
                 {
                     reject( err );
 
-                    return; 
+                    return;
                 }
 
                 resolve( port );

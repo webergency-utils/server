@@ -1,7 +1,17 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import ts from '../src/compiler/ts.js';
+import { parseSourceText } from '@webergency-utils/typechecker/ts-compat';
+import {
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptKind,
+    ScriptTarget,
+    getDecorators,
+    isClassDeclaration,
+    transformAndPrint,
+    withCompatProgram
+} from './helpers/compiler.js';
 import { Server } from '../src/server.js';
 import { ServerRequest } from '../src/core/server-request.js';
 import { RequestProcessor } from '../src/core/request-processor.js';
@@ -30,19 +40,26 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-function parseDecoratorsFromClass( code: string ): readonly ts.Decorator[]
+function checkHasPublicDecorator( code: string ): boolean
 {
-    const sf = ts.createSourceFile( 'test.ts', code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS );
+    const handle = parseSourceText( 'test.ts', code, ScriptTarget.ES2022, ScriptKind.TS );
 
-    for( const stmt of sf.statements )
+    try
     {
-        if( ts.isClassDeclaration( stmt ))
+        for( const stmt of handle.sourceFile.statements )
         {
-            return ts.getDecorators( stmt ) ?? [];
+            if( isClassDeclaration( stmt ))
+            {
+                return hasPublicDecorator( getDecorators( stmt ) ?? []);
+            }
         }
-    }
 
-    return [];
+        return false;
+    }
+    finally
+    {
+        handle.dispose();
+    }
 }
 
 describe( 'Security Audit Fixes (S1–S13)', () =>
@@ -57,27 +74,22 @@ describe( 'Security Audit Fixes (S1–S13)', () =>
     {
         it( 'should not match substring Public in @Controller, @Protect, @Meta, or @PublicApi', () =>
         {
-            // Arrange
-            const falsePositiveDecorators = parseDecoratorsFromClass( `
+            // Arrange, Act & Assert
+            expect( checkHasPublicDecorator( `
                 @Controller( '/api/PublicProfile' )
                 @Protect( PublicApiKeyGuard )
                 @Meta({ scope : 'NotPublic' })
                 @PublicApi()
                 class ProfileController {}
-            ` );
-            const exactBareDecorators = parseDecoratorsFromClass( `
+            ` )).toBe( false );
+            expect( checkHasPublicDecorator( `
                 @Public
                 class OpenController {}
-            ` );
-            const exactCallDecorators = parseDecoratorsFromClass( `
+            ` )).toBe( true );
+            expect( checkHasPublicDecorator( `
                 @Public()
                 class OpenCallController {}
-            ` );
-
-            // Act & Assert
-            expect( hasPublicDecorator( falsePositiveDecorators )).toBe( false );
-            expect( hasPublicDecorator( exactBareDecorators )).toBe( true );
-            expect( hasPublicDecorator( exactCallDecorators )).toBe( true );
+            ` )).toBe( true );
         });
     });
 
@@ -114,22 +126,24 @@ describe( 'Security Audit Fixes (S1–S13)', () =>
 
             try
             {
-                const program = ts.createProgram([tsPath], {
-                    target                 : ts.ScriptTarget.ES2022,
-                    module                 : ts.ModuleKind.NodeNext,
-                    moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+                const jsOut = withCompatProgram([tsPath], {
+                    target                 : ScriptTarget.ES2022,
+                    module                 : ModuleKind.NodeNext,
+                    moduleResolution       : ModuleResolutionKind.NodeNext,
                     skipLibCheck           : true,
                     experimentalDecorators : true
+                }, ( compatProgram, session ) =>
+                {
+                    const sf = compatProgram.getSourceFile( tsPath )!;
+                    const emitted = transformAndPrint( session, sf, [compilerPlugin( compatProgram )]);
+
+                    return session.transpileModule( emitted, {
+                        compilerOptions : {
+                            target : ScriptTarget.ES2022,
+                            module : ModuleKind.ES2022
+                        }
+                    }).outputText;
                 });
-                const sf = program.getSourceFile( tsPath )!;
-                const transformed = ts.transform( sf, [compilerPlugin( program )]);
-                const emitted = ts.createPrinter().printFile( transformed.transformed[0]);
-                const jsOut = ts.transpileModule( emitted, {
-                    compilerOptions : {
-                        target : ts.ScriptTarget.ES2022,
-                        module : ts.ModuleKind.ES2022
-                    }
-                }).outputText;
                 fs.writeFileSync( jsPath, jsOut );
 
                 const mod = await import( pathToFileURL( jsPath ).href );
@@ -966,14 +980,9 @@ describe( 'Security Audit Fixes (S1–S13)', () =>
 
             try
             {
-                const program = ts.createProgram([ ctrlFile ], {
-                    target : ts.ScriptTarget.ES2022,
-                    module : ts.ModuleKind.NodeNext
-                });
                 const projRegistry = createRegistry();
                 projRegistry.controllers.set( 'ProtoCtrl', {
-                    path       : ctrlFile,
-                    injections : new Map()
+                    path : ctrlFile
                 });
                 projRegistry.endpoints.push({
                     controller   : 'ProtoCtrl',
@@ -987,7 +996,13 @@ describe( 'Security Audit Fixes (S1–S13)', () =>
                 });
 
                 // Act
-                SwaggerSpecGenerator.generate( projRegistry, program, tmpDir );
+                withCompatProgram([ ctrlFile ], {
+                    target : ScriptTarget.ES2022,
+                    module : ModuleKind.NodeNext
+                }, ( compatProgram ) =>
+                {
+                    SwaggerSpecGenerator.generate( projRegistry, compatProgram, tmpDir );
+                });
 
                 // Assert
                 expect(({} as Record<string, unknown> ).get ).toBeUndefined();

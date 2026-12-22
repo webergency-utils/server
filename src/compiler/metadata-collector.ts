@@ -1,4 +1,23 @@
-import ts from 'typescript';
+import {
+    TypeFlags,
+    getAliasSymbol,
+    getBaseTypes,
+    getDecorators,
+    getNodeText,
+    getSourceFileOfNode,
+    getSymbolAtLocation,
+    getTypeAtLocation,
+    getTypeFlags,
+    getTypeSymbol,
+    getUnionOrIntersectionTypes,
+    isCallExpression,
+    isClassDeclaration,
+    isIdentifier,
+    isMethodDeclaration,
+    isStringLiteral,
+    isUnionType
+} from '@webergency-utils/typechecker/ts-compat';
+import { getSymbolDeclaration, resolveAliasedSymbol } from './compat.js';
 import { buildParser, buildValidator, generateHash } from '@webergency-utils/typechecker/transformer';
 import { ProjectRegistry } from './registry.js';
 import { PARAM_DECORATORS, parseExpression, extractCorsConfig, extractSecurityConfig, extractResponseMode, extractFileConfig, extractReviver } from './decorator-config.js';
@@ -23,27 +42,27 @@ interface MergeSpec<T> {
     override  : string
     /** `@Unprotect` — bare form removes all, called form removes the listed classes. */
     remove    : string
-    collect   : ( call: ts.CallExpression, decorator: string ) => T[]
-    removalOf : ( arg: ts.Expression, decorator: string ) => string | null
+    collect   : ( call: any, decorator: string ) => T[]
+    removalOf : ( arg: any, decorator: string ) => string | null
 }
 
 const VALIDATION_MODES = new Set([ 'strict', 'strip', 'relaxed' ]);
 
-function paramIsOptional( param: ts.ParameterDeclaration, type: ts.Type ): boolean
+function paramIsOptional( param: any, type: any ): boolean
 {
     if( param.questionToken || param.initializer ){ return true }
 
-    if( type.flags & ts.TypeFlags.Undefined ){ return true }
+    if( getTypeFlags( type ) & TypeFlags.Undefined ){ return true }
 
-    if( type.isUnion())
+    if( isUnionType( type ))
     {
-        return type.types.some( t => !!( t.flags & ts.TypeFlags.Undefined ));
+        return getUnionOrIntersectionTypes( type ).some( t => !!( getTypeFlags( t ) & TypeFlags.Undefined ));
     }
 
     return false;
 }
 
-function readDirectives<T>( decorators: readonly ts.Decorator[] | undefined, spec: MergeSpec<T> ): MergeDirectives<T>
+function readDirectives<T>( decorators: readonly any[] | undefined, spec: MergeSpec<T> ): MergeDirectives<T>
 {
     const directives: MergeDirectives<T> = { direct : [], isOverride : false, removeAll : false, toRemove : new Set() };
 
@@ -51,9 +70,9 @@ function readDirectives<T>( decorators: readonly ts.Decorator[] | undefined, spe
 
     for( const d of decorators )
     {
-        if( ts.isCallExpression( d.expression ))
+        if( isCallExpression( d.expression ))
         {
-            const name = d.expression.expression.getText();
+            const name = getNodeText( d.expression.expression );
 
             if( name === spec.add || name === spec.override )
             {
@@ -70,7 +89,7 @@ function readDirectives<T>( decorators: readonly ts.Decorator[] | undefined, spe
                 }
             }
         }
-        else if( ts.isIdentifier( d.expression ) && d.expression.text === spec.remove )
+        else if( isIdentifier( d.expression ) && d.expression.text === spec.remove )
         {
             directives.removeAll = true;
         }
@@ -127,13 +146,13 @@ export interface ClassMetadata {
 export class MetadataCollector
 {
     public constructor(
-        private readonly checker: ts.TypeChecker,
+        private readonly checker: any,
         private readonly registry: ProjectRegistry,
         private readonly diagnostics: DiagnosticReporter
     ) {}
 
     /** Guard param lists reuse this, which is why `skipCount` exists for WS handlers. */
-    public resolveParamsMetadata( params: ts.NodeArray<ts.ParameterDeclaration>, isWsMethod: boolean = false, skipCount: number = 0 ): any[]
+    public resolveParamsMetadata( params: readonly any[], isWsMethod: boolean = false, skipCount: number = 0 ): any[]
     {
         const checker = this.checker;
         const registry = this.registry;
@@ -144,7 +163,7 @@ export class MetadataCollector
         {
             if( i < skipCount ) { continue }
             const p = pArray[i];
-            const decs = ts.getDecorators( p );
+            const decs = getDecorators( p );
             let dName = '', pName = '', vMode: any = undefined;
             let hashHasher: any = undefined, hashOptions: any = undefined;
 
@@ -156,13 +175,13 @@ export class MetadataCollector
                 for( const dec of decs ) 
                 {
                     const e = dec.expression;
-                    const ident = ts.isCallExpression( e ) ? e.expression : e;
+                    const ident = isCallExpression( e ) ? e.expression : e;
 
-                    if( ts.isIdentifier( ident ) && ident.text === 'Inject' ) 
+                    if( isIdentifier( ident ) && ident.text === 'Inject' ) 
                     {
                         isInject = true;
 
-                        if( ts.isCallExpression( e ) && e.arguments.length > 0 ) 
+                        if( isCallExpression( e ) && e.arguments.length > 0 ) 
                         {
                             injectToken = resolveInjectArgToken( e.arguments[0], checker );
                         }
@@ -173,7 +192,7 @@ export class MetadataCollector
 
             if( isInject && !injectToken && p.type ) 
             {
-                const type = checker.getTypeAtLocation( p );
+                const type = getTypeAtLocation( checker, p );
                 const resolved = resolveTokenFromType( p.type, type, checker );
 
                 if( resolved ) 
@@ -183,7 +202,7 @@ export class MetadataCollector
             }
             else if( !isInject && p.type ) 
             {
-                const type = checker.getTypeAtLocation( p );
+                const type = getTypeAtLocation( checker, p );
                 const typeName = resolveTokenFromType( p.type, type, checker );
 
                 if( typeName && ( registry.providers.has( typeName ) || isInjectableTypeSymbol( p.type, type, checker ))) 
@@ -198,13 +217,13 @@ export class MetadataCollector
                 for( const dec of decs ) 
                 {
                     const e = dec.expression;
-                    const ident = ts.isCallExpression( e ) ? e.expression : e;
+                    const ident = isCallExpression( e ) ? e.expression : e;
 
-                    if( ts.isIdentifier( ident ) && PARAM_DECORATORS[ident.text]) 
+                    if( isIdentifier( ident ) && PARAM_DECORATORS[ident.text]) 
                     {
                         dName = PARAM_DECORATORS[ident.text];
 
-                        if( ts.isCallExpression( e )) 
+                        if( isCallExpression( e )) 
                         {
                             if([ 'Peer', 'Cookies', 'Headers', 'Ip', 'Url', 'Hostname', 'Path', 'RawBody', 'Request', 'Context', 'Response' ].includes( dName )) 
                             {
@@ -220,7 +239,7 @@ export class MetadataCollector
                                 const arg0 = e.arguments[0];
                                 const arg1 = e.arguments[1];
 
-                                if( arg0 && ts.isStringLiteral( arg0 ))
+                                if( arg0 && isStringLiteral( arg0 ))
                                 {
                                     if( !arg1 && VALIDATION_MODES.has( arg0.text ))
                                     {
@@ -232,21 +251,21 @@ export class MetadataCollector
                                     }
                                 }
 
-                                if( arg1 && ts.isStringLiteral( arg1 ))
+                                if( arg1 && isStringLiteral( arg1 ))
                                 {
                                     vMode = arg1.text as any;
                                 }
                             }
                             else if( dName === 'Body' ) 
                             {
-                                if( e.arguments[0] && ts.isStringLiteral( e.arguments[0])) 
+                                if( e.arguments[0] && isStringLiteral( e.arguments[0])) 
                                 {
                                     vMode = e.arguments[0].text as any;
                                 }
                             }
                             else if( dName === 'BodyHash' )
                             {
-                                const sourceFile = e.getSourceFile();
+                                const sourceFile = getSourceFileOfNode( e );
 
                                 if( e.arguments[0])
                                 {
@@ -268,12 +287,12 @@ export class MetadataCollector
                             }
                             else if( dName === 'Query' ) 
                             {
-                                if( e.arguments[0] && ts.isStringLiteral( e.arguments[0])) 
+                                if( e.arguments[0] && isStringLiteral( e.arguments[0])) 
                                 {
                                     pName = e.arguments[0].text;
                                 }
 
-                                if( e.arguments[1] && ts.isStringLiteral( e.arguments[1])) 
+                                if( e.arguments[1] && isStringLiteral( e.arguments[1])) 
                                 {
                                     vMode = e.arguments[1].text as any;
                                 }
@@ -284,12 +303,12 @@ export class MetadataCollector
                             }
                             else if( dName === 'File' )
                             {
-                                if( e.arguments[0] && ts.isStringLiteral( e.arguments[0]))
+                                if( e.arguments[0] && isStringLiteral( e.arguments[0]))
                                 {
                                     pName = e.arguments[0].text;
                                 }
                             }
-                            else if( ![ 'Peer', 'Cookies', 'Headers', 'Ip', 'Url', 'Hostname', 'Path', 'RawBody', 'BodyHash', 'Request', 'Context', 'Response' ].includes( dName ) && e.arguments[0] && ts.isStringLiteral( e.arguments[0])) 
+                            else if( ![ 'Peer', 'Cookies', 'Headers', 'Ip', 'Url', 'Hostname', 'Path', 'RawBody', 'BodyHash', 'Request', 'Context', 'Response' ].includes( dName ) && e.arguments[0] && isStringLiteral( e.arguments[0])) 
                             {
                                 pName = e.arguments[0].text;
                             }
@@ -315,8 +334,8 @@ export class MetadataCollector
 
             if( !dName && isWsMethod ) 
             {
-                const pTypeName = p.type ? p.type.getText() : '';
-                const pNameText = p.name.getText();
+                const pTypeName = p.type ? getNodeText( p.type ) : '';
+                const pNameText = getNodeText( p.name );
 
                 if( pTypeName.includes( 'ServerWebSocket' ) || pNameText === 'ws' || pNameText === 'socket' || i === 0 ) 
                 {
@@ -328,7 +347,7 @@ export class MetadataCollector
             {
                 if(['Body', 'Query', 'Param', 'Cookie', 'Header', 'Headers', 'Cookies'].includes( dName )) 
                 {
-                    const type = checker.getTypeAtLocation( p );
+                    const type = getTypeAtLocation( checker, p );
                     const typeHash = generateHash( type, checker );
                     const mode = vMode || 'strip';
                     const optional = paramIsOptional( p, type );
@@ -476,7 +495,7 @@ export class MetadataCollector
      * Resolve a decorator argument that must name a class, reporting it when it does not.
      * A typo here used to drop a guard silently, which turns into a missing security check.
      */
-    public requireClassRef( expr: ts.Expression, map: Map<string, any>, decorator: string ): string | null
+    public requireClassRef( expr: any, map: Map<string, any>, decorator: string ): string | null
     {
         const name = this.resolveClassRef( expr, map );
 
@@ -485,7 +504,7 @@ export class MetadataCollector
             this.diagnostics.error(
                 expr,
                 DiagnosticCode.UNRESOLVED_CLASS,
-                `Argument of "@${decorator}" must reference a class declaration. "${expr.getText()}" could not be resolved, so it would be ignored at runtime.`
+                `Argument of "@${decorator}" must reference a class declaration. "${getNodeText( expr )}" could not be resolved, so it would be ignored at runtime.`
             );
         }
 
@@ -496,27 +515,18 @@ export class MetadataCollector
      * Resolve a decorator argument to the name of a class the registry knows, registering
      * it on first sight. Returns null when the argument is not a class reference.
      */
-    public resolveClassRef( expr: ts.Expression, map: Map<string, any> ): string | null
+    public resolveClassRef( expr: any, map: Map<string, any> ): string | null
     {
-        let ident: ts.Identifier | null = null;
+        let ident: any | null = null;
 
-        if( ts.isIdentifier( expr )) { ident = expr }
+        if( isIdentifier( expr )) { ident = expr }
 
         if( ident ) 
         {
-            let symbol = this.checker.getSymbolAtLocation( ident );
+            const symbol = resolveAliasedSymbol( this.checker, getSymbolAtLocation( this.checker, ident ));
+            const decl = getSymbolDeclaration( symbol );
 
-            // Imported bindings are aliases whose first declaration is the ImportSpecifier,
-            // not the class. Follow them so `@Protect(ImportedGuard)` resolves like a
-            // same-file class reference.
-            if( symbol && ( symbol.flags & ts.SymbolFlags.Alias ))
-            {
-                symbol = this.checker.getAliasedSymbol( symbol );
-            }
-
-            const decl = symbol?.declarations?.[0];
-
-            if( decl && ts.isClassDeclaration( decl )) 
+            if( decl && isClassDeclaration( decl )) 
             {
                 const name = decl.name?.text ?? ident.text;
 
@@ -526,14 +536,14 @@ export class MetadataCollector
 
                     if( map === this.registry.guards ) 
                     {
-                        const useMethod = decl.members.find( m => ts.isMethodDeclaration( m ) && m.name.getText() === 'use' ) as ts.MethodDeclaration;
+                        const useMethod = decl.members.find(( m: any ) => isMethodDeclaration( m ) && getNodeText( m.name ) === 'use' ) as any;
 
                         if( useMethod ) 
                         {
                             params = this.resolveParamsMetadata( useMethod.parameters );
                         }
                     }
-                    map.set( name, { path : decl.getSourceFile().fileName, params });
+                    map.set( name, { path : getSourceFileOfNode( decl ).fileName, params });
                 }
 
                 return name;
@@ -544,7 +554,7 @@ export class MetadataCollector
     }
 
     /** `@Protect( RoleGuard, 'admin' )` — the class plus its static arguments. */
-    public resolveGuardMetadata( expr: ts.CallExpression, decorator = 'Protect' ): any | null
+    public resolveGuardMetadata( expr: any, decorator = 'Protect' ): any | null
     {
         if( expr.arguments.length === 0 ) { return null }
 
@@ -553,7 +563,7 @@ export class MetadataCollector
 
         if( name ) 
         {
-            const sourceFile = expr.getSourceFile();
+            const sourceFile = getSourceFileOfNode( expr );
             const staticArgs: any[] = [];
 
             for( let i = 1; i < expr.arguments.length; i++ ) 
@@ -569,7 +579,7 @@ export class MetadataCollector
         return null;
     }
 
-    public guardDirectives( decorators: readonly ts.Decorator[] | undefined ): MergeDirectives<any>
+    public guardDirectives( decorators: readonly any[] | undefined ): MergeDirectives<any>
     {
         return readDirectives( decorators, {
             add      : 'Protect',
@@ -585,7 +595,7 @@ export class MetadataCollector
         });
     }
 
-    public interceptorDirectives( decorators: readonly ts.Decorator[] | undefined ): MergeDirectives<string>
+    public interceptorDirectives( decorators: readonly any[] | undefined ): MergeDirectives<string>
     {
         return readDirectives( decorators, {
             add      : 'Intercept',
@@ -603,7 +613,7 @@ export class MetadataCollector
         });
     }
 
-    public middlewareDirectives( decorators: readonly ts.Decorator[] | undefined ): MergeDirectives<string>
+    public middlewareDirectives( decorators: readonly any[] | undefined ): MergeDirectives<string>
     {
         return readDirectives( decorators, {
             add      : 'Use',
@@ -627,9 +637,9 @@ export class MetadataCollector
     }
 
     /** Merge a class with everything it extends, nearest ancestor last. */
-    public collectClassMetadata( classDecl: ts.ClassDeclaration ): ClassMetadata
+    public collectClassMetadata( classDecl: any ): ClassMetadata
     {
-        const sourceFile = classDecl.getSourceFile();
+        const sourceFile = getSourceFileOfNode( classDecl );
         const corsConfigs: any[] = [];
         const securityConfigs: any[] = [];
         const fileConfigs: any[] = [];
@@ -639,32 +649,29 @@ export class MetadataCollector
         let middlewares: string[] = [];
         const responseModes: string[] = [];
 
-        const type = this.checker.getTypeAtLocation( classDecl );
-        const baseTypes = type.getBaseTypes();
+        const type = getTypeAtLocation( this.checker, classDecl );
+        const baseTypes = getBaseTypes( this.checker, type );
 
-        if( baseTypes ) 
+        for( const baseType of baseTypes ) 
         {
-            for( const baseType of baseTypes ) 
-            {
-                const symbol = baseType.getSymbol() || baseType.aliasSymbol;
-                const baseDecl = symbol?.valueDeclaration || symbol?.declarations?.[0];
+            const symbol = getTypeSymbol( baseType ) || getAliasSymbol( baseType );
+            const baseDecl = getSymbolDeclaration( symbol );
 
-                if( baseDecl && ts.isClassDeclaration( baseDecl )) 
-                {
-                    const parentMeta = this.collectClassMetadata( baseDecl );
-                    corsConfigs.push( ...parentMeta.corsConfigs );
-                    securityConfigs.push( ...parentMeta.securityConfigs );
-                    fileConfigs.push( ...parentMeta.fileConfigs );
-                    revivers.push( ...parentMeta.revivers );
-                    guards.push( ...parentMeta.guards );
-                    interceptors.push( ...parentMeta.interceptors );
-                    middlewares.push( ...parentMeta.middlewares );
-                    responseModes.push( ...parentMeta.responseModes );
-                }
+            if( baseDecl && isClassDeclaration( baseDecl )) 
+            {
+                const parentMeta = this.collectClassMetadata( baseDecl );
+                corsConfigs.push( ...parentMeta.corsConfigs );
+                securityConfigs.push( ...parentMeta.securityConfigs );
+                fileConfigs.push( ...parentMeta.fileConfigs );
+                revivers.push( ...parentMeta.revivers );
+                guards.push( ...parentMeta.guards );
+                interceptors.push( ...parentMeta.interceptors );
+                middlewares.push( ...parentMeta.middlewares );
+                responseModes.push( ...parentMeta.responseModes );
             }
         }
 
-        const decorators = ts.getDecorators( classDecl );
+        const decorators = getDecorators( classDecl );
 
         const directCors = extractCorsConfig( decorators, sourceFile );
 

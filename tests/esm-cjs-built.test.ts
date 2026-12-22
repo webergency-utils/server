@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isTs7 } from '@webergency-utils/typechecker/ts-compat';
 
 const root = path.resolve( path.dirname( fileURLToPath( import.meta.url )), '..' );
 const require = createRequire( import.meta.url );
@@ -16,11 +17,12 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
         'dist/index.js',
         'dist/index.cjs',
         'dist/index.d.ts',
-        'dist/index.d.cts',
+        // tsup v9's internal dts bundler requires TS 5/6 classic APIs (`--no-dts` is used under TS 7.1 CI).
+        ...( isTs7 ? [] : [ 'dist/index.d.cts' ]),
         'dist/compiler/transformer.js',
         'dist/compiler/transformer.cjs',
         'dist/compiler/transformer.d.ts',
-        'dist/compiler/transformer.d.cts',
+        ...( isTs7 ? [] : [ 'dist/compiler/transformer.d.cts' ]),
         'dist/compiler/register.js',
         'dist/compiler/register.cjs',
         'dist/compiler/cli.js',

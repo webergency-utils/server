@@ -1,4 +1,22 @@
-import ts from 'typescript';
+import {
+    EmitHint,
+    NewLineKind,
+    SyntaxKind,
+    getDecorators,
+    getDefaultSession,
+    getNodeText,
+    isArrayLiteralExpression,
+    isCallExpression,
+    isIdentifier,
+    isMethodDeclaration,
+    isNoSubstitutionTemplateLiteral,
+    isNumericLiteral,
+    isObjectLiteralExpression,
+    isPrefixUnaryExpression,
+    isPropertyAssignment,
+    isShorthandPropertyAssignment,
+    isStringLiteral
+} from '@webergency-utils/typechecker/ts-compat';
 import { mergeFileConfigs } from '../helpers/file-upload.js';
 
 export const HTTP_METHOD_DECORATORS = ['Get', 'Post', 'Put', 'Delete', 'Patch', 'Head', 'Options', 'All', 'Ws', 'Sse', 'MessagePattern', 'EventPattern'];
@@ -33,68 +51,68 @@ export const PARAM_DECORATORS: Record<string, string> = {
  * Turn a decorator argument into the plain value the AOT metadata should carry. Anything that
  * is not a literal is printed back to source and emitted verbatim as `__raw_code__`.
  */
-export function parseExpression( expr: ts.Expression, sourceFile: ts.SourceFile ): any 
+export function parseExpression( expr: any, sourceFile: any ): any 
 {
-    if( ts.isStringLiteral( expr ) || ts.isNoSubstitutionTemplateLiteral( expr )) 
+    if( isStringLiteral( expr ) || isNoSubstitutionTemplateLiteral( expr )) 
     {
         return expr.text;
     }
 
-    if( ts.isNumericLiteral( expr )) 
+    if( isNumericLiteral( expr )) 
     {
         return Number( expr.text );
     }
 
-    if( ts.isPrefixUnaryExpression( expr ) && ts.isNumericLiteral( expr.operand ))
+    if( isPrefixUnaryExpression( expr ) && isNumericLiteral( expr.operand ))
     {
-        if( expr.operator === ts.SyntaxKind.MinusToken )
+        if( expr.operator === SyntaxKind.MinusToken )
         {
             return -Number( expr.operand.text );
         }
 
-        if( expr.operator === ts.SyntaxKind.PlusToken )
+        if( expr.operator === SyntaxKind.PlusToken )
         {
             return Number( expr.operand.text );
         }
     }
 
-    if( expr.kind === ts.SyntaxKind.TrueKeyword ) 
+    if( expr.kind === SyntaxKind.TrueKeyword ) 
     {
         return true;
     }
 
-    if( expr.kind === ts.SyntaxKind.FalseKeyword ) 
+    if( expr.kind === SyntaxKind.FalseKeyword ) 
     {
         return false;
     }
 
-    if( expr.kind === ts.SyntaxKind.NullKeyword ) 
+    if( expr.kind === SyntaxKind.NullKeyword ) 
     {
         return null;
     }
 
-    if( ts.isIdentifier( expr ) && expr.text === 'undefined' ) 
+    if( isIdentifier( expr ) && expr.text === 'undefined' ) 
     {
         return undefined;
     }
 
-    if( ts.isArrayLiteralExpression( expr )) 
+    if( isArrayLiteralExpression( expr )) 
     {
-        return expr.elements.map( e => parseExpression( e, sourceFile ));
+        return expr.elements.map(( e: any ) => parseExpression( e, sourceFile ));
     }
 
-    if( ts.isObjectLiteralExpression( expr )) 
+    if( isObjectLiteralExpression( expr )) 
     {
         const obj: Record<string, any> = {};
 
         for( const prop of expr.properties ) 
         {
-            if( ts.isPropertyAssignment( prop )) 
+            if( isPropertyAssignment( prop )) 
             {
-                const key = ts.isIdentifier( prop.name ) || ts.isStringLiteral( prop.name ) ? prop.name.text : prop.name.getText( sourceFile );
+                const key = isIdentifier( prop.name ) || isStringLiteral( prop.name ) ? prop.name.text : getNodeText( prop.name, sourceFile );
                 obj[key] = parseExpression( prop.initializer, sourceFile );
             }
-            else if( ts.isShorthandPropertyAssignment( prop ))
+            else if( isShorthandPropertyAssignment( prop ))
             {
                 obj[prop.name.text] = { __raw_code__ : prop.name.text };
             }
@@ -104,22 +122,24 @@ export function parseExpression( expr: ts.Expression, sourceFile: ts.SourceFile 
     }
   
     // Print expression to code for other node types
-    const printer = ts.createPrinter({ newLine : ts.NewLineKind.LineFeed });
-    const code = printer.printNode( ts.EmitHint.Expression, expr, sourceFile );
+    const code = getDefaultSession().printNode( expr, sourceFile, {
+        emitHint : EmitHint.Expression,
+        newLine  : NewLineKind.LineFeed
+    });
 
     return { __raw_code__ : code };
 }
 
 /** Unwrapped expression of a decorator (`@Foo()` -> `Foo`, `@Foo` -> `Foo`). */
-export function decoratorIdent( decorator: ts.Decorator ): ts.Expression
+export function decoratorIdent( decorator: any ): any
 {
     const expr = decorator.expression;
 
-    return ts.isCallExpression( expr ) ? expr.expression : expr;
+    return isCallExpression( expr ) ? expr.expression : expr;
 }
 
 /** Find the first decorator whose unwrapped identifier matches `name`. */
-export function findDecoratorNamed( decorators: readonly ts.Decorator[] | undefined, name: string ): ts.Decorator | null
+export function findDecoratorNamed( decorators: readonly any[] | undefined, name: string ): any | null
 {
     if( !decorators ){ return null }
 
@@ -127,7 +147,7 @@ export function findDecoratorNamed( decorators: readonly ts.Decorator[] | undefi
     {
         const ident = decoratorIdent( d );
 
-        if( ts.isIdentifier( ident ) && ident.text === name )
+        if( isIdentifier( ident ) && ident.text === name )
         {
             return d;
         }
@@ -137,7 +157,7 @@ export function findDecoratorNamed( decorators: readonly ts.Decorator[] | undefi
 }
 
 /** True when any decorator on the node matches `name` (either `@Name` or `@Name(...)`). */
-export function hasDecoratorNamed( decorators: readonly ts.Decorator[] | undefined, name: string ): boolean
+export function hasDecoratorNamed( decorators: readonly any[] | undefined, name: string ): boolean
 {
     return findDecoratorNamed( decorators, name ) !== null;
 }
@@ -146,13 +166,13 @@ export function hasDecoratorNamed( decorators: readonly ts.Decorator[] | undefin
  * `@Cors` / `@Security` share a shape: bare usage means "on with defaults" (`{}`), a call
  * with an argument carries the config, and absence means "inherit".
  */
-function extractConfigDecorator( name: string, decorators: readonly ts.Decorator[] | undefined, sourceFile: ts.SourceFile ): any
+function extractConfigDecorator( name: string, decorators: readonly any[] | undefined, sourceFile: any ): any
 {
     const d = findDecoratorNamed( decorators, name );
 
     if( !d ) { return undefined }
 
-    if( ts.isCallExpression( d.expression ) && d.expression.arguments.length > 0 ) 
+    if( isCallExpression( d.expression ) && d.expression.arguments.length > 0 ) 
     {
         return parseExpression( d.expression.arguments[0], sourceFile );
     }
@@ -160,12 +180,12 @@ function extractConfigDecorator( name: string, decorators: readonly ts.Decorator
     return {};
 }
 
-export function extractCorsConfig( decorators: readonly ts.Decorator[] | undefined, sourceFile: ts.SourceFile ): any 
+export function extractCorsConfig( decorators: readonly any[] | undefined, sourceFile: any ): any 
 {
     return extractConfigDecorator( 'Cors', decorators, sourceFile );
 }
 
-export function extractSecurityConfig( decorators: readonly ts.Decorator[] | undefined, sourceFile: ts.SourceFile ): any 
+export function extractSecurityConfig( decorators: readonly any[] | undefined, sourceFile: any ): any 
 {
     return extractConfigDecorator( 'Security', decorators, sourceFile );
 }
@@ -176,7 +196,7 @@ export function extractSecurityConfig( decorators: readonly ts.Decorator[] | und
  * - `@File('avatar', { maxFileSize })` → `fields.avatar`
  * Multiple decorators merge (fields deep-merged).
  */
-export function extractFileConfig( decorators: readonly ts.Decorator[] | undefined, sourceFile: ts.SourceFile ): any
+export function extractFileConfig( decorators: readonly any[] | undefined, sourceFile: any ): any
 {
     if( !decorators ){ return undefined }
 
@@ -184,10 +204,10 @@ export function extractFileConfig( decorators: readonly ts.Decorator[] | undefin
 
     for( const d of decorators )
     {
-        const isCall = ts.isCallExpression( d.expression );
+        const isCall = isCallExpression( d.expression );
         const ident = isCall ? d.expression.expression : d.expression;
 
-        if( !ts.isIdentifier( ident ) || ident.text !== 'File' ){ continue }
+        if( !isIdentifier( ident ) || ident.text !== 'File' ){ continue }
 
         if( !isCall )
         {
@@ -225,7 +245,7 @@ export function extractFileConfig( decorators: readonly ts.Decorator[] | undefin
  * `@Reviver(fn)` / `@Reviver(null)`. Later decorator wins.
  * Bare `@Reviver` / `@Reviver()` are invalid (diagnosed in the analyzer) and ignored here.
  */
-export function extractReviver( decorators: readonly ts.Decorator[] | undefined, sourceFile: ts.SourceFile ): any
+export function extractReviver( decorators: readonly any[] | undefined, sourceFile: any ): any
 {
     if( !decorators ){ return undefined }
 
@@ -234,11 +254,11 @@ export function extractReviver( decorators: readonly ts.Decorator[] | undefined,
 
     for( const d of decorators )
     {
-        if( !ts.isCallExpression( d.expression )){ continue }
+        if( !isCallExpression( d.expression )){ continue }
 
         const ident = d.expression.expression;
 
-        if( !ts.isIdentifier( ident ) || ident.text !== 'Reviver' ){ continue }
+        if( !isIdentifier( ident ) || ident.text !== 'Reviver' ){ continue }
 
         if( d.expression.arguments.length === 0 ){ continue }
 
@@ -250,7 +270,7 @@ export function extractReviver( decorators: readonly ts.Decorator[] | undefined,
 }
 
 /** Later `@ResponseMode` wins, matching the original scan-to-the-end behaviour. */
-export function extractResponseMode( decorators: readonly ts.Decorator[] | undefined ): string | undefined
+export function extractResponseMode( decorators: readonly any[] | undefined ): string | undefined
 {
     if( !decorators ) { return undefined }
 
@@ -258,11 +278,11 @@ export function extractResponseMode( decorators: readonly ts.Decorator[] | undef
 
     for( const d of decorators ) 
     {
-        if( ts.isCallExpression( d.expression ) && d.expression.expression.getText() === 'ResponseMode' ) 
+        if( isCallExpression( d.expression ) && getNodeText( d.expression.expression ) === 'ResponseMode' ) 
         {
             const arg = d.expression.arguments[0];
 
-            if( arg && ts.isStringLiteral( arg )) 
+            if( arg && isStringLiteral( arg )) 
             {
                 mode = arg.text;
             }
@@ -273,33 +293,38 @@ export function extractResponseMode( decorators: readonly ts.Decorator[] | undef
 }
 
 /** `@Public` anywhere in the list drops every guard from the target. */
-export function hasPublicDecorator( decorators: readonly ts.Decorator[] | undefined ): boolean
+export function hasPublicDecorator( decorators: readonly any[] | undefined ): boolean
 {
     return hasDecoratorNamed( decorators, 'Public' );
 }
 
-export function hasSeoDecorator( decorators: readonly ts.Decorator[] | undefined ): boolean
+export function hasSeoDecorator( decorators: readonly any[] | undefined ): boolean
 {
     return hasDecoratorNamed( decorators, 'Seo' );
 }
 
-export function hasInternalDecorator( decorators: readonly ts.Decorator[] | undefined ): boolean
+export function hasInternalDecorator( decorators: readonly any[] | undefined ): boolean
 {
     return hasDecoratorNamed( decorators, 'Internal' );
 }
 
 /** True when a class declaration implements an interface by name (e.g. `Guard` or `Interceptor`). */
-export function classImplementsInterface( node: ts.ClassDeclaration, interfaceName: string ): boolean
+export function classImplementsInterface( node: any, interfaceName: string ): boolean
 {
     if( !node.heritageClauses ){ return false }
 
     for( const clause of node.heritageClauses )
     {
-        if( clause.token !== ts.SyntaxKind.ImplementsKeyword ){ continue }
+        if( clause.token !== SyntaxKind.ImplementsKeyword ){ continue }
 
         for( const typeNode of clause.types )
         {
-            const text = typeNode.expression.getText();
+            // TS 7.1 represents `implements Foo` entries with `typeName` (TypeReferenceNode) rather than `expression`.
+            const target = typeNode.expression ?? typeNode.typeName;
+
+            if( !target ){ continue }
+
+            const text = getNodeText( target );
 
             if( text === interfaceName || text.endsWith( `.${interfaceName}` ))
             {
@@ -315,7 +340,7 @@ export function classImplementsInterface( node: ts.ClassDeclaration, interfaceNa
  * True when a class is a standalone Guard (`implements Guard` or has a `use` method with
  * parameter decorators) even if it omits `@Injectable()`.
  */
-export function isStandaloneGuardClass( node: ts.ClassDeclaration ): boolean
+export function isStandaloneGuardClass( node: any ): boolean
 {
     if( classImplementsInterface( node, 'Guard' ))
     {
@@ -323,14 +348,14 @@ export function isStandaloneGuardClass( node: ts.ClassDeclaration ): boolean
     }
 
     const useMethod = node.members.find(
-        m => ts.isMethodDeclaration( m ) && m.name.getText() === 'use'
-    ) as ts.MethodDeclaration | undefined;
+        ( m: any ) => isMethodDeclaration( m ) && getNodeText( m.name ) === 'use'
+    );
 
     if( !useMethod ){ return false }
 
     for( const param of useMethod.parameters )
     {
-        const decs = ts.getDecorators( param );
+        const decs = getDecorators( param );
 
         if( decs && decs.length > 0 )
         {
@@ -345,9 +370,9 @@ export function isStandaloneGuardClass( node: ts.ClassDeclaration ): boolean
  * True when a class declaration carries a framework decorator (`@Controller`, `@Injectable`,
  * `@Module`) or is a standalone `Guard` / `Interceptor` / `Middleware`.
  */
-export function isRelevantSourceClass( node: ts.ClassDeclaration ): boolean
+export function isRelevantSourceClass( node: any ): boolean
 {
-    const decorators = ts.getDecorators( node );
+    const decorators = getDecorators( node );
 
     if( hasDecoratorNamed( decorators, 'Controller' ) || hasDecoratorNamed( decorators, 'Injectable' ) || hasDecoratorNamed( decorators, 'Module' ))
     {

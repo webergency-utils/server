@@ -24,7 +24,17 @@ import { UploadedFile, parseMultipartStream } from '../src/helpers/multipart.js'
 import { getContentType, readRawBody } from '../src/helpers/request-reader.js';
 import { mergeSecurityConfigs, generateSecurityHeaders } from '../src/helpers/security.js';
 import { NodeAdapter } from '../src/adapters/node-adapter.js';
-import ts from '../src/compiler/ts.js';
+import { SymbolFlags, parseSourceText } from '@webergency-utils/typechecker/ts-compat';
+import {
+    DiagnosticCategory,
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    TypeFlags,
+    isClassDeclaration,
+    runTransformFactories,
+    withCompatProgram
+} from './helpers/compiler.js';
 import compilerPlugin, { createRegistry } from '../src/compiler/transformer.js';
 import { SwaggerSpecGenerator } from '../src/compiler/swagger.js';
 import { DiagnosticReporter, DiagnosticCode } from '../src/compiler/diagnostics.js';
@@ -776,20 +786,22 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                     written.push( filePath );
                 }
 
-                const program = ts.createProgram( written, {
-                    target                 : ts.ScriptTarget.ES2022,
-                    module                 : ts.ModuleKind.NodeNext,
-                    moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+                withCompatProgram( written, {
+                    target                 : ScriptTarget.ES2022,
+                    module                 : ModuleKind.NodeNext,
+                    moduleResolution       : ModuleResolutionKind.NodeNext,
                     skipLibCheck           : true,
                     experimentalDecorators : true
-                });
-                const plugin = compilerPlugin( program );
-
-                for( const filePath of written )
+                }, ( compatProgram ) =>
                 {
-                    const sf = program.getSourceFile( filePath )!;
-                    ts.transform( sf, [ plugin ]);
-                }
+                    const plugin = compilerPlugin( compatProgram );
+
+                    for( const filePath of written )
+                    {
+                        const sf = compatProgram.getSourceFile( filePath )!;
+                        runTransformFactories( sf, [ plugin ]);
+                    }
+                });
             }
             finally
             {
@@ -881,13 +893,8 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                     }
                 ` );
 
-                const program = ts.createProgram([ ctrlPath ], {
-                    target       : ts.ScriptTarget.ES2022,
-                    module       : ts.ModuleKind.ESNext,
-                    skipLibCheck : true
-                });
                 const registry = createRegistry();
-                registry.controllers.set( 'ApiCtrl', { path : ctrlPath, injections : new Map() });
+                registry.controllers.set( 'ApiCtrl', { path : ctrlPath });
                 registry.endpoints.push(
                     {
                         controller   : 'ApiCtrl',
@@ -915,7 +922,14 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                 vi.spyOn( console, 'log' ).mockImplementation(() => {});
 
                 // Act
-                SwaggerSpecGenerator.generate( registry, program, dir );
+                withCompatProgram([ ctrlPath ], {
+                    target       : ScriptTarget.ES2022,
+                    module       : ModuleKind.ESNext,
+                    skipLibCheck : true
+                }, ( compatProgram ) =>
+                {
+                    SwaggerSpecGenerator.generate( registry, compatProgram, dir );
+                });
                 const spec = JSON.parse( fs.readFileSync( path.join( dir, 'swagger.json' ), 'utf8' ));
 
                 // Assert
@@ -1885,7 +1899,7 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
         it( 'should cover remaining compiler modules (decorator-config, di-resolution, diagnostics, discovery, emit-transformers, endpoint-analyzer, manifest, metadata-collector, plugin, sse-types, swagger)', () =>
         {
             // 1. decorator-config: classImplementsInterface (extends / non-matching implements) & isStandaloneGuardClass (use(@Header...) without implements Guard)
-            const sfDec = ts.createSourceFile(
+            const decHandle = parseSourceText(
                 'dec.ts',
                 `
                 class Base {}
@@ -1894,42 +1908,58 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                     use(@Header('x') x: string) { return true; }
                 }
                 `,
-                ts.ScriptTarget.Latest,
-                true
+                ScriptTarget.Latest
             );
-            const notGuardDecl = sfDec.statements.find(
-                ( s ): s is ts.ClassDeclaration => ts.isClassDeclaration( s ) && s.name?.text === 'NotGuard'
-            )!;
-            expect( classImplementsInterface( notGuardDecl, 'Guard' )).toBe( false );
-            expect( isStandaloneGuardClass( notGuardDecl )).toBe( true );
+            const sfDec = decHandle.sourceFile;
+
+            try
+            {
+                const notGuardDecl = sfDec.statements.find(
+                    ( s: any ) => isClassDeclaration( s ) && s.name?.text === 'NotGuard'
+                )!;
+                expect( classImplementsInterface( notGuardDecl, 'Guard' )).toBe( false );
+                expect( isStandaloneGuardClass( notGuardDecl )).toBe( true );
+
+                // 3. diagnostics: reporter.diagnostics and reporter.warning
+                const rep = new DiagnosticReporter();
+                rep.warning( sfDec, DiagnosticCode.DECORATOR_MISUSE, 'test-warn' );
+                expect( rep.diagnostics.length ).toBe( 1 );
+                expect( rep.diagnostics[0].category ).toBe( DiagnosticCategory.Warning );
+            }
+            finally
+            {
+                decHandle.dispose();
+            }
 
             // 2. di-resolution: resolveTokenFromType with SymbolFlags.Alias and TypeReferenceNode fallback
-            const sfTypeRef = ts.createSourceFile( 'ref.ts', 'let x: MyCustomService;', ts.ScriptTarget.Latest, true );
-            const varStmt = sfTypeRef.statements[0] as ts.VariableStatement;
-            const typeNode = varStmt.declarationList.declarations[0].type!;
-            const aliasSymbol = {
-                flags   : ts.SymbolFlags.Alias,
-                getName : () => 'default'
-            } as unknown as ts.Symbol;
-            const resolvedSymbol = {
-                flags   : 0,
-                getName : () => 'default'
-            } as unknown as ts.Symbol;
-            const fakeChecker = {
-                getSymbolAtLocation : () => aliasSymbol,
-                getAliasedSymbol    : () => resolvedSymbol
-            } as unknown as ts.TypeChecker;
-            const fakeType = {
-                getSymbol   : () => undefined,
-                aliasSymbol : undefined
-            } as unknown as ts.Type;
-            expect( resolveTokenFromType( typeNode, fakeType, fakeChecker )).toBe( 'MyCustomService' );
+            const refHandle = parseSourceText( 'ref.ts', 'let x: MyCustomService;', ScriptTarget.Latest );
 
-            // 3. diagnostics: reporter.diagnostics and reporter.warning
-            const rep = new DiagnosticReporter();
-            rep.warning( sfDec, DiagnosticCode.DECORATOR_MISUSE, 'test-warn' );
-            expect( rep.diagnostics.length ).toBe( 1 );
-            expect( rep.diagnostics[0].category ).toBe( ts.DiagnosticCategory.Warning );
+            try
+            {
+                const varStmt = refHandle.sourceFile.statements[0] as any;
+                const typeNode = varStmt.declarationList.declarations[0].type!;
+                const aliasSymbol = {
+                    flags   : SymbolFlags.Alias,
+                    getName : () => 'default'
+                };
+                const resolvedSymbol = {
+                    flags   : 0,
+                    getName : () => 'default'
+                };
+                const fakeChecker = {
+                    getSymbolAtLocation : () => aliasSymbol,
+                    getAliasedSymbol    : () => resolvedSymbol
+                };
+                const fakeType = {
+                    getSymbol   : () => undefined,
+                    aliasSymbol : undefined
+                };
+                expect( resolveTokenFromType( typeNode, fakeType, fakeChecker )).toBe( 'MyCustomService' );
+            }
+            finally
+            {
+                refHandle.dispose();
+            }
 
             // 4. emit-transformers: loadTransformerFactory (function, { default: fn }, and invalid export)
             const emitDir = fs.mkdtempSync( path.join( os.tmpdir(), 'weberg-emit-tx-' ));
@@ -1940,17 +1970,19 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                 fs.writeFileSync( path.join( emitDir, 'default-plugin.cjs' ), 'module.exports = { default: () => () => (sf) => sf };' );
                 fs.writeFileSync( path.join( emitDir, 'bad-plugin.cjs' ), 'module.exports = { notAFactory: true };' );
 
-                const dummyProgram = ts.createProgram([], {});
-                const factories = createBeforeTransformers(
-                    dummyProgram,
-                    undefined,
-                    [{ transform : './fn-plugin.cjs' }, { transform : './default-plugin.cjs' }],
-                    emitDir
-                );
-                expect( factories.length ).toBe( 4 );
-                expect(() =>
-                    createBeforeTransformers( dummyProgram, undefined, [{ transform : './bad-plugin.cjs' }], emitDir )
-                ).toThrow( /did not export a transformer factory/ );
+                withCompatProgram([], {}, ( dummyProgram ) =>
+                {
+                    const factories = createBeforeTransformers(
+                        dummyProgram,
+                        undefined,
+                        [{ transform : './fn-plugin.cjs' }, { transform : './default-plugin.cjs' }],
+                        emitDir
+                    );
+                    expect( factories.length ).toBe( 4 );
+                    expect(() =>
+                        createBeforeTransformers( dummyProgram, undefined, [{ transform : './bad-plugin.cjs' }], emitDir )
+                    ).toThrow( /did not export a transformer factory/ );
+                });
             }
             finally
             {
@@ -1961,15 +1993,15 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
             expect(() => objectToExpression( Symbol( 'bad' ))).toThrow( /Unsupported object type/ );
 
             // 6. sse-types: unwrapSsePayloadType fallback when checker.getTypeArguments throws
-            const innerPayloadType = { flags : ts.TypeFlags.String } as unknown as ts.Type;
+            const innerPayloadType = { flags : TypeFlags.String };
             const fakeGenType = {
                 symbol        : { getName : () => 'AsyncGenerator' },
                 typeArguments : [ innerPayloadType ]
-            } as unknown as ts.Type;
+            };
             const throwingChecker = {
                 getTypeArguments  : () => { throw new Error( 'no-args' ) },
                 getPropertyOfType : () => undefined
-            } as unknown as ts.TypeChecker;
+            };
             expect( unwrapSsePayloadType( fakeGenType, throwingChecker )).toBe( innerPayloadType );
 
             // 7. discovery, swagger, metadata-collector, plugin, and endpoint-analyzer via multi-file program
@@ -2100,26 +2132,27 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                     }
                 ` );
 
-                const prog = ts.createProgram([ fileA, fileB ], {
-                    target                 : ts.ScriptTarget.ES2022,
-                    module                 : ts.ModuleKind.NodeNext,
-                    moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+                withCompatProgram([ fileA, fileB ], {
+                    target                 : ScriptTarget.ES2022,
+                    module                 : ModuleKind.NodeNext,
+                    moduleResolution       : ModuleResolutionKind.NodeNext,
                     skipLibCheck           : true,
                     experimentalDecorators : true
+                }, ( prog ) =>
+                {
+                    // Plugin transform: transform fileA twice (covers previous endpoints cleanup) and fileB with sink
+                    const collectedDiags: any[] = [];
+                    const plug = compilerPlugin( prog, undefined, { addDiagnostic : d => collectedDiags.push( d ) });
+                    const sfA = prog.getSourceFile( fileA )!;
+                    const sfB = prog.getSourceFile( fileB )!;
+                    runTransformFactories( sfA, [ plug ]);
+                    runTransformFactories( sfA, [ plug ]);
+                    runTransformFactories( sfB, [ plug ]);
+                    expect( collectedDiags.some( d => String( d.messageText ).includes( 'cannot export "NON_EXISTENT_EXPORT"' ))).toBe( true );
+                    expect( collectedDiags.some( d => String( d.messageText ).includes( 'cannot be both @Seo and @Internal' ))).toBe( true );
+                    expect( collectedDiags.some( d => String( d.messageText ).includes( '"@BodyHash" requires an algorithm' ))).toBe( true );
+                    expect( collectedDiags.some( d => String( d.messageText ).includes( '"@BodyHash" must be called with arguments' ))).toBe( true );
                 });
-
-                // Plugin transform: transform fileA twice (covers previous endpoints cleanup) and fileB with sink
-                const collectedDiags: ts.Diagnostic[] = [];
-                const plug = compilerPlugin( prog, undefined, { addDiagnostic : d => collectedDiags.push( d ) });
-                const sfA = prog.getSourceFile( fileA )!;
-                const sfB = prog.getSourceFile( fileB )!;
-                ts.transform( sfA, [ plug ]);
-                ts.transform( sfA, [ plug ]);
-                ts.transform( sfB, [ plug ]);
-                expect( collectedDiags.some( d => String( d.messageText ).includes( 'cannot export "NON_EXISTENT_EXPORT"' ))).toBe( true );
-                expect( collectedDiags.some( d => String( d.messageText ).includes( 'cannot be both @Seo and @Internal' ))).toBe( true );
-                expect( collectedDiags.some( d => String( d.messageText ).includes( '"@BodyHash" requires an algorithm' ))).toBe( true );
-                expect( collectedDiags.some( d => String( d.messageText ).includes( '"@BodyHash" must be called with arguments' ))).toBe( true );
 
                 // Swagger warning when returnType schema generation throws (e.g. function return property / unsupported type)
                 const warnSpy = vi.spyOn( console, 'warn' ).mockImplementation(() => {});
@@ -2129,32 +2162,41 @@ describe( 'Runtime, Pipeline & Compiler Regressions', () =>
                         fnRet(): { a: string } { return { a: 'x' }; }
                     }
                 ` );
-                const swagProg = ts.createProgram([ swagFile ], {
-                    target       : ts.ScriptTarget.ES2022,
-                    module       : ts.ModuleKind.ESNext,
+                withCompatProgram([ swagFile ], {
+                    target       : ScriptTarget.ES2022,
+                    module       : ModuleKind.ESNext,
                     skipLibCheck : true
+                }, ( swagProg ) =>
+                {
+                    const origChecker = swagProg.checker;
+                    const mockChecker = {
+                        ...origChecker,
+                        typeToString                : () => '{ a: string }',
+                        getSignatureFromDeclaration : ( d: any ) => origChecker.getSignatureFromDeclaration( d ),
+                        getReturnTypeOfSignature    : () => ({
+                            flags         : TypeFlags.Object,
+                            isUnion       : () => false,
+                            getProperties : () => { throw new Error( 'schema-boom' ) }
+                        })
+                    };
+                    const fakeProg = {
+                        getSourceFile : ( f: string ) => swagProg.getSourceFile( f ),
+                        checker       : mockChecker
+                    };
+                    const swagReg = createRegistry();
+                    swagReg.controllers.set( 'SwagCtrl', { path : swagFile });
+                    swagReg.endpoints.push({
+                        controller   : 'SwagCtrl',
+                        methodName   : 'fnRet',
+                        httpMethod   : 'GET',
+                        path         : '/fn',
+                        params       : [],
+                        guards       : [],
+                        interceptors : [],
+                        meta         : {}
+                    });
+                    SwaggerSpecGenerator.generate( swagReg, fakeProg, tmpDir );
                 });
-                const origChecker = swagProg.getTypeChecker();
-                vi.spyOn( origChecker, 'typeToString' ).mockReturnValue( '{ a: string }' );
-                vi.spyOn( origChecker, 'getReturnTypeOfSignature' ).mockReturnValue({
-                    flags         : ts.TypeFlags.Object,
-                    isUnion       : () => false,
-                    getProperties : () => { throw new Error( 'schema-boom' ) }
-                } as any );
-                vi.spyOn( swagProg, 'getTypeChecker' ).mockReturnValue( origChecker );
-                const swagReg = createRegistry();
-                swagReg.controllers.set( 'SwagCtrl', { path : swagFile, injections : new Map() });
-                swagReg.endpoints.push({
-                    controller   : 'SwagCtrl',
-                    methodName   : 'fnRet',
-                    httpMethod   : 'GET',
-                    path         : '/fn',
-                    params       : [],
-                    guards       : [],
-                    interceptors : [],
-                    meta         : {}
-                });
-                SwaggerSpecGenerator.generate( swagReg, swagProg, tmpDir );
                 expect( warnSpy ).toHaveBeenCalledWith( expect.stringContaining( 'Could not derive a response schema' ));
             }
             finally

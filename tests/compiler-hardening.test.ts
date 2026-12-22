@@ -4,7 +4,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import ts from 'typescript';
+import {
+    ModuleKind,
+    ModuleResolutionKind,
+    ScriptTarget,
+    runTransformFactories,
+    transformAndPrint,
+    transpileToEsm,
+    withCompatProgram
+} from './helpers/compiler.js';
 import { build as esbuild } from 'esbuild';
 import compilerPlugin, {
     SwaggerSpecGenerator,
@@ -34,48 +42,47 @@ function compileSources(
 
     try
     {
-        const program = ts.createProgram( writtenPaths, {
-            target                 : ts.ScriptTarget.ES2022,
-            module                 : ts.ModuleKind.NodeNext,
-            moduleResolution       : ts.ModuleResolutionKind.NodeNext,
+        return withCompatProgram( writtenPaths, {
+            target                 : ScriptTarget.ES2022,
+            module                 : ModuleKind.NodeNext,
+            moduleResolution       : ModuleResolutionKind.NodeNext,
             skipLibCheck           : true,
             strict                 : true,
             experimentalDecorators : true
-        });
-
-        const plugin = compilerPlugin( program );
-        const printer = ts.createPrinter();
-        const outputs: Record<string, string> = {};
-
-        for( const [ idx, name ] of Object.keys( files ).entries())
+        }, ( compatProgram, session ) =>
         {
-            const sf = program.getSourceFile( writtenPaths[idx]);
+            const plugin = compilerPlugin( compatProgram );
+            const outputs: Record<string, string> = {};
 
-            if( !sf ){ throw new Error( `Missing source file ${name}` ) }
-
-            const res = ts.transform( sf, [ plugin ]);
-            outputs[name] = printer.printFile( res.transformed[0]);
-        }
-
-        let swagger: Record<string, any> | undefined;
-
-        if( swaggerDir )
-        {
-            const registry = createRegistry();
-            const analysisPass = transformer( program, registry );
-
-            for( const idx of Object.keys( files ).keys())
+            for( const [ idx, name ] of Object.keys( files ).entries())
             {
-                const sf = program.getSourceFile( writtenPaths[idx]);
+                const sf = compatProgram.getSourceFile( writtenPaths[idx]);
 
-                if( sf ){ ts.transform( sf, [ analysisPass ]) }
+                if( !sf ){ throw new Error( `Missing source file ${name}` ) }
+
+                outputs[name] = transformAndPrint( session, sf, [ plugin ]);
             }
 
-            SwaggerSpecGenerator.generate( registry, program, swaggerDir, swaggerOpts );
-            swagger = JSON.parse( fs.readFileSync( path.join( swaggerDir, 'swagger.json' ), 'utf8' ));
-        }
+            let swagger: Record<string, any> | undefined;
 
-        return { outputs, swagger };
+            if( swaggerDir )
+            {
+                const registry = createRegistry();
+                const analysisPass = transformer( compatProgram, registry );
+
+                for( const idx of Object.keys( files ).keys())
+                {
+                    const sf = compatProgram.getSourceFile( writtenPaths[idx]);
+
+                    if( sf ){ runTransformFactories( sf, [ analysisPass ]) }
+                }
+
+                SwaggerSpecGenerator.generate( registry, compatProgram, swaggerDir, swaggerOpts );
+                swagger = JSON.parse( fs.readFileSync( path.join( swaggerDir, 'swagger.json' ), 'utf8' ));
+            }
+
+            return { outputs, swagger };
+        });
     }
     finally
     {
@@ -258,13 +265,7 @@ describe( 'Compiler Hardening, Register, Swagger & Packaging', () =>
             expect( onlyRawBlock?.[0]).not.toContain( 'returnTypeValidator' );
 
             // Execute compiled module end-to-end
-            const jsOut = ts.transpileModule( out, {
-                compilerOptions : {
-                    target                 : ts.ScriptTarget.ES2022,
-                    module                 : ts.ModuleKind.ES2022,
-                    experimentalDecorators : true
-                }
-            }).outputText;
+            const jsOut = transpileToEsm( out );
             fs.writeFileSync( jsPath, jsOut );
 
             const mod = await import( pathToFileURL( jsPath ).href );
@@ -403,13 +404,7 @@ describe( 'Compiler Hardening, Register, Swagger & Packaging', () =>
             expect( out ).toContain( 'MAX_LEVEL' );
             expect( out ).toContain( 'null' );
 
-            const jsOut = ts.transpileModule( out, {
-                compilerOptions : {
-                    target                 : ts.ScriptTarget.ES2022,
-                    module                 : ts.ModuleKind.ES2022,
-                    experimentalDecorators : true
-                }
-            }).outputText;
+            const jsOut = transpileToEsm( out );
             fs.writeFileSync( jsPath, jsOut );
 
             const mod = await import( pathToFileURL( jsPath ).href );
@@ -470,13 +465,7 @@ describe( 'Compiler Hardening, Register, Swagger & Packaging', () =>
             expect( out ).toContain( '@webergency-utils/typechecker/runtime/parse' );
             expect( out ).toContain( '@webergency-utils/typechecker/runtime/serialize' );
 
-            const jsOut = ts.transpileModule( out, {
-                compilerOptions : {
-                    target                 : ts.ScriptTarget.ES2022,
-                    module                 : ts.ModuleKind.ES2022,
-                    experimentalDecorators : true
-                }
-            }).outputText;
+            const jsOut = transpileToEsm( out );
             fs.writeFileSync( jsPath, jsOut );
 
             // Importing the module must NOT throw SyntaxError: Identifier 'validators' has already been declared

@@ -1,4 +1,59 @@
-import ts from 'typescript';
+import {
+    SyntaxKind,
+    TypeFlags,
+    canHaveDecorators,
+    createSyntheticUnionType,
+    factory,
+    forEachChild,
+    getDecorators,
+    getNodeText,
+    getPropertiesOfType,
+    getPropertyOfType,
+    getReturnTypeOfSignature,
+    getSignatureFromDeclaration,
+    getSymbolAtLocation,
+    getSymbolName,
+    getTypeArguments,
+    getTypeAtLocation,
+    getTypeFlags,
+    getTypeOfSymbolAtLocation,
+    getTypeSymbol,
+    getUndefinedType,
+    getUnionOrIntersectionTypes,
+    isArrayLiteralExpression,
+    isArrowFunction,
+    isCallExpression,
+    isClassDeclaration,
+    isClassExpression,
+    isFunctionDeclaration,
+    isFunctionExpression,
+    isIdentifier,
+    isMethodDeclaration,
+    isNoSubstitutionTemplateLiteral,
+    isNumericLiteral,
+    isObjectLiteralExpression,
+    isOmittedExpression,
+    isPrivateIdentifier,
+    isPropertyAccessExpression,
+    isPropertyAssignment,
+    isPropertyDeclaration,
+    isReturnStatement,
+    isStringLiteral,
+    isTs7,
+    isTypeAssignableTo,
+    isUnionType,
+    typeToString,
+    visitEachChild,
+    visitNode
+} from '@webergency-utils/typechecker/ts-compat';
+import {
+    getProgramCacheKey,
+    getProgramChecker,
+    getProgramSourceFiles,
+    getSymbolDeclaration,
+    getTypeName,
+    resolveAliasedSymbol
+} from './compat.js';
 import { buildValidator, buildSerializer, generateHash } from '@webergency-utils/typechecker/transformer';
 import type { ValidationMode } from '@webergency-utils/typechecker';
 
@@ -29,16 +84,16 @@ import { DiagnosticReporter, DiagnosticCode } from './diagnostics.js';
 
 const MODULE_GRAPH_KEYS = [ 'controllers', 'providers', 'guards', 'interceptors', 'imports', 'exports' ] as const;
 
-function extractClassReferences( expr: ts.Expression ): ts.Expression[]
+function extractClassReferences( expr: any ): any[]
 {
-    if( !ts.isArrayLiteralExpression( expr )){ return [] }
+    if( !isArrayLiteralExpression( expr )){ return [] }
 
-    return expr.elements.filter( el => !ts.isOmittedExpression( el )) as ts.Expression[];
+    return expr.elements.filter(( el: any ) => !isOmittedExpression( el ));
 }
 
-function extractScopeValue( expr: ts.Expression ): number | undefined
+function extractScopeValue( expr: any ): number | undefined
 {
-    if( ts.isPropertyAccessExpression( expr ))
+    if( isPropertyAccessExpression( expr ))
     {
         const member = expr.name.text;
 
@@ -49,7 +104,7 @@ function extractScopeValue( expr: ts.Expression ): number | undefined
         if( member === 'REQUEST' ){ return 2 }
     }
 
-    if( ts.isNumericLiteral( expr ))
+    if( isNumericLiteral( expr ))
     {
         return Number( expr.text );
     }
@@ -57,19 +112,19 @@ function extractScopeValue( expr: ts.Expression ): number | undefined
     return undefined;
 }
 
-function extractInjectableScope( injectableDec: ts.Decorator ): number | undefined
+function extractInjectableScope( injectableDec: any ): number | undefined
 {
-    if( !ts.isCallExpression( injectableDec.expression )){ return undefined }
+    if( !isCallExpression( injectableDec.expression )){ return undefined }
 
     const arg = injectableDec.expression.arguments[0];
 
-    if( !arg || !ts.isObjectLiteralExpression( arg )){ return undefined }
+    if( !arg || !isObjectLiteralExpression( arg )){ return undefined }
 
     for( const prop of arg.properties )
     {
-        if( !ts.isPropertyAssignment( prop )){ continue }
+        if( !isPropertyAssignment( prop )){ continue }
 
-        const name = ts.isIdentifier( prop.name ) ? prop.name.text : '';
+        const name = isIdentifier( prop.name ) ? prop.name.text : '';
 
         if( name !== 'scope' ){ continue }
 
@@ -81,32 +136,32 @@ function extractInjectableScope( injectableDec: ts.Decorator ): number | undefin
     return undefined;
 }
 
-function extractControllerOptions( controllerDec: ts.Decorator ): { path : string, scope? : number }
+function extractControllerOptions( controllerDec: any ): { path : string, scope? : number }
 {
-    if( !ts.isCallExpression( controllerDec.expression ) || controllerDec.expression.arguments.length === 0 )
+    if( !isCallExpression( controllerDec.expression ) || controllerDec.expression.arguments.length === 0 )
     {
         return { path : '' };
     }
 
     const arg = controllerDec.expression.arguments[0];
 
-    if( ts.isStringLiteral( arg ) || ts.isNoSubstitutionTemplateLiteral( arg ))
+    if( isStringLiteral( arg ) || isNoSubstitutionTemplateLiteral( arg ))
     {
         return { path : arg.text };
     }
 
-    if( ts.isObjectLiteralExpression( arg ))
+    if( isObjectLiteralExpression( arg ))
     {
         let prefixPath = '';
         let scope: number | undefined;
 
         for( const prop of arg.properties )
         {
-            if( !ts.isPropertyAssignment( prop )){ continue }
+            if( !isPropertyAssignment( prop )){ continue }
 
-            const propName = ts.isIdentifier( prop.name ) || ts.isStringLiteral( prop.name ) ? prop.name.text : '';
+            const propName = isIdentifier( prop.name ) || isStringLiteral( prop.name ) ? prop.name.text : '';
 
-            if( propName === 'path' && ( ts.isStringLiteral( prop.initializer ) || ts.isNoSubstitutionTemplateLiteral( prop.initializer )))
+            if( propName === 'path' && ( isStringLiteral( prop.initializer ) || isNoSubstitutionTemplateLiteral( prop.initializer )))
             {
                 prefixPath = prop.initializer.text;
             }
@@ -152,25 +207,25 @@ interface ParsedModuleSummary {
     imports           : Set<string>
     hasDynamicImports : boolean
     exports           : Set<string>
-    exportNodes       : Map<string, ts.Expression>
-    hostNodes         : Array<{ name : string, decl : ts.ClassDeclaration, refNode : ts.Expression }>
+    exportNodes       : Map<string, any>
+    hostNodes         : Array<{ name : string, decl : any, refNode : any }>
 }
 
-const programModuleSummariesCache = new WeakMap<ts.Program, Map<string, ParsedModuleSummary>>();
+const programModuleSummariesCache = new WeakMap<object, Map<string, ParsedModuleSummary>>();
 
-function extractProviderTokenName( expr: ts.Expression ): string | null
+function extractProviderTokenName( expr: any ): string | null
 {
-    if( ts.isIdentifier( expr )){ return expr.text }
+    if( isIdentifier( expr )){ return expr.text }
 
-    if( ts.isStringLiteral( expr )){ return expr.text }
+    if( isStringLiteral( expr )){ return expr.text }
 
-    if( ts.isObjectLiteralExpression( expr ))
+    if( isObjectLiteralExpression( expr ))
     {
         for( const prop of expr.properties )
         {
-            if( ts.isPropertyAssignment( prop ) && ts.isIdentifier( prop.name ) && prop.name.text === 'token' )
+            if( isPropertyAssignment( prop ) && isIdentifier( prop.name ) && prop.name.text === 'token' )
             {
-                if( ts.isStringLiteral( prop.initializer ) || ts.isIdentifier( prop.initializer ))
+                if( isStringLiteral( prop.initializer ) || isIdentifier( prop.initializer ))
                 {
                     return prop.initializer.text;
                 }
@@ -181,39 +236,37 @@ function extractProviderTokenName( expr: ts.Expression ): string | null
     return null;
 }
 
-function resolveClassDeclarationFromExpr( expr: ts.Expression, checker: ts.TypeChecker ): ts.ClassDeclaration | null
+function resolveClassDeclarationFromExpr( expr: any, checker: any ): any | null
 {
-    const targetExpr = ts.isObjectLiteralExpression( expr )
-        ? ( expr.properties.find(
-            ( p ): p is ts.PropertyAssignment => ts.isPropertyAssignment( p ) && ts.isIdentifier( p.name ) && p.name.text === 'class'
-        )?.initializer ?? expr )
+    const targetExpr = isObjectLiteralExpression( expr )
+        ? (( expr.properties.find(
+            ( p: any ) => isPropertyAssignment( p ) && isIdentifier( p.name ) && p.name.text === 'class'
+        ) as any )?.initializer ?? expr )
         : expr;
 
-    const sym = checker.getSymbolAtLocation( targetExpr );
-    const resolvedSym = sym && ( sym.flags & ts.SymbolFlags.Alias )
-        ? checker.getAliasedSymbol( sym )
-        : sym;
-    const decl = resolvedSym?.valueDeclaration || resolvedSym?.declarations?.[0];
+    const sym = getSymbolAtLocation( checker, targetExpr );
+    const resolvedSym = resolveAliasedSymbol( checker, sym );
+    const decl = getSymbolDeclaration( resolvedSym );
 
-    if( decl && ts.isClassDeclaration( decl ))
+    if( decl && isClassDeclaration( decl ))
     {
         return decl;
     }
 
-    const type = checker.getTypeAtLocation( targetExpr );
-    const typeDecl = type.symbol?.valueDeclaration || type.symbol?.declarations?.[0];
+    const type = getTypeAtLocation( checker, targetExpr );
+    const typeDecl = getSymbolDeclaration( getTypeSymbol( type ));
 
-    return ( typeDecl && ts.isClassDeclaration( typeDecl )) ? typeDecl : null;
+    return ( typeDecl && isClassDeclaration( typeDecl )) ? typeDecl : null;
 }
 
-function parseModuleSummary( stmt: ts.ClassDeclaration, checker: ts.TypeChecker ): ParsedModuleSummary | undefined
+function parseModuleSummary( stmt: any, checker: any ): ParsedModuleSummary | undefined
 {
     if( !stmt.name ){ return undefined }
 
-    const decorators = ts.getDecorators( stmt );
+    const decorators = getDecorators( stmt );
     const moduleDec = findDecoratorNamed( decorators, 'Module' );
 
-    if( !moduleDec || !ts.isCallExpression( moduleDec.expression )){ return undefined }
+    if( !moduleDec || !isCallExpression( moduleDec.expression )){ return undefined }
 
     const modName = stmt.name.text;
     const summary: ParsedModuleSummary = {
@@ -229,11 +282,11 @@ function parseModuleSummary( stmt: ts.ClassDeclaration, checker: ts.TypeChecker 
 
     const arg = moduleDec.expression.arguments[0];
 
-    if( !arg || !ts.isObjectLiteralExpression( arg )){ return summary }
+    if( !arg || !isObjectLiteralExpression( arg )){ return summary }
 
     for( const prop of arg.properties )
     {
-        if( !ts.isPropertyAssignment( prop ) || !ts.isIdentifier( prop.name )){ continue }
+        if( !isPropertyAssignment( prop ) || !isIdentifier( prop.name )){ continue }
 
         const key = prop.name.text;
         const elems = extractClassReferences( prop.initializer );
@@ -258,7 +311,7 @@ function parseModuleSummary( stmt: ts.ClassDeclaration, checker: ts.TypeChecker 
         {
             for( const el of elems )
             {
-                if( ts.isIdentifier( el ))
+                if( isIdentifier( el ))
                 {
                     summary.imports.add( el.text );
                 }
@@ -286,21 +339,22 @@ function parseModuleSummary( stmt: ts.ClassDeclaration, checker: ts.TypeChecker 
     return summary;
 }
 
-function getProgramModuleSummaries( program: ts.Program, checker: ts.TypeChecker ): Map<string, ParsedModuleSummary>
+function getProgramModuleSummaries( program: any, checker: any ): Map<string, ParsedModuleSummary>
 {
-    let cached = programModuleSummariesCache.get( program );
+    const cacheKey = getProgramCacheKey( program );
+    let cached = programModuleSummariesCache.get( cacheKey );
 
     if( cached ){ return cached }
 
     cached = new Map();
 
-    for( const sf of program.getSourceFiles())
+    for( const sf of getProgramSourceFiles( program ))
     {
         if( sf.isDeclarationFile || sf.fileName.includes( 'node_modules' )){ continue }
 
         for( const stmt of sf.statements )
         {
-            if( !ts.isClassDeclaration( stmt )){ continue }
+            if( !isClassDeclaration( stmt )){ continue }
 
             const summary = parseModuleSummary( stmt, checker );
 
@@ -311,7 +365,7 @@ function getProgramModuleSummaries( program: ts.Program, checker: ts.TypeChecker
         }
     }
 
-    programModuleSummariesCache.set( program, cached );
+    programModuleSummariesCache.set( cacheKey, cached );
 
     return cached;
 }
@@ -380,8 +434,8 @@ function isTokenVisibleInSummary(
 
 function validateModuleDiGraph(
     moduleName: string,
-    program: ts.Program,
-    checker: ts.TypeChecker,
+    program: any,
+    checker: any,
     diagnostics: DiagnosticReporter
 ): void
 {
@@ -443,21 +497,21 @@ function validateModuleDiGraph(
 }
 
 function collectModuleGraph(
-    statement: ts.ClassDeclaration,
-    sourceFile: ts.SourceFile,
+    statement: any,
+    sourceFile: any,
     registry: ProjectRegistry,
-    program: ts.Program,
-    checker: ts.TypeChecker,
+    program: any,
+    checker: any,
     diagnostics: DiagnosticReporter
 ): void
 {
-    const decorators = ts.getDecorators( statement );
+    const decorators = getDecorators( statement );
 
     if( !decorators || !statement.name ){ return }
 
     const moduleDec = findDecoratorNamed( decorators, 'Module' );
 
-    if( !moduleDec || !ts.isCallExpression( moduleDec.expression )){ return }
+    if( !moduleDec || !isCallExpression( moduleDec.expression )){ return }
 
     const moduleCall = moduleDec.expression;
     const isGlobal = hasDecoratorNamed( decorators, 'Global' );
@@ -477,11 +531,11 @@ function collectModuleGraph(
     const graph: ModuleGraphInfo = { path : sourceFile.fileName, global : isGlobal };
     const arg = moduleCall.arguments[0];
 
-    if( arg && ts.isObjectLiteralExpression( arg ))
+    if( arg && isObjectLiteralExpression( arg ))
     {
         for( const prop of arg.properties )
         {
-            if( !ts.isPropertyAssignment( prop ) || !ts.isIdentifier( prop.name )){ continue }
+            if( !isPropertyAssignment( prop ) || !isIdentifier( prop.name )){ continue }
 
             const key = prop.name.text;
 
@@ -508,9 +562,9 @@ function collectModuleGraph(
     validateModuleDiGraph( moduleName, program, checker, diagnostics );
 }
 
-function isAsyncMethod( method: ts.MethodDeclaration ): boolean
+function isAsyncMethod( method: any ): boolean
 {
-    return !!method.modifiers?.some( m => m.kind === ts.SyntaxKind.AsyncKeyword );
+    return !!method.modifiers?.some(( m: any ) => m.kind === SyntaxKind.AsyncKeyword );
 }
 
 /** Merge a hierarchy of `@Cors` / `@Security` configs; a non-object or empty `{}` entry resets the merge. */
@@ -545,27 +599,27 @@ function mergeConfigs( configs: any[]): any
 }
 
 /** Walk AST to collect all ReturnStatement nodes belonging directly to the node (excluding closures/nested functions). */
-function collectReturnStatements( node: ts.Node ): ts.ReturnStatement[]
+function collectReturnStatements( node: any ): any[]
 {
-    const returns: ts.ReturnStatement[] = [];
+    const returns: any[] = [];
 
-    function visit( n: ts.Node ): void
+    function visit( n: any ): void
     {
-        if( ts.isFunctionDeclaration( n )
-            || ts.isFunctionExpression( n )
-            || ts.isArrowFunction( n )
-            || ts.isClassDeclaration( n )
-            || ts.isClassExpression( n ))
+        if( isFunctionDeclaration( n )
+            || isFunctionExpression( n )
+            || isArrowFunction( n )
+            || isClassDeclaration( n )
+            || isClassExpression( n ))
         {
             return;
         }
 
-        if( ts.isReturnStatement( n ))
+        if( isReturnStatement( n ))
         {
             returns.push( n );
         }
 
-        ts.forEachChild( n, visit );
+        forEachChild( n, visit );
     }
 
     visit( node );
@@ -573,11 +627,11 @@ function collectReturnStatements( node: ts.Node ): ts.ReturnStatement[]
     return returns;
 }
 
-function unwrapTypeIfPromise( type: ts.Type, checker: ts.TypeChecker ): ts.Type
+function unwrapTypeIfPromise( type: any, checker: any ): any
 {
-    if( type.symbol?.name === 'Promise' )
+    if( getSymbolName( getTypeSymbol( type )) === 'Promise' )
     {
-        const typeArgs = checker.getTypeArguments( type as ts.TypeReference ) || ( type as ts.TypeReference ).typeArguments;
+        const typeArgs = getTypeArguments( checker, type );
 
         if( typeArgs && typeArgs[0])
         {
@@ -588,23 +642,23 @@ function unwrapTypeIfPromise( type: ts.Type, checker: ts.TypeChecker ): ts.Type
     return type;
 }
 
-function isNeverType( type: ts.Type, checker: ts.TypeChecker ): boolean
+function isNeverType( type: any, checker: any ): boolean
 {
-    const asString = checker.typeToString( type );
+    const asString = typeToString( checker, type );
 
-    return asString === 'never' || ( type.flags & ts.TypeFlags.Never ) !== 0;
+    return asString === 'never' || ( getTypeFlags( type ) & TypeFlags.Never ) !== 0;
 }
 
-function isResponseType( type: ts.Type, checker: ts.TypeChecker ): boolean
+function isResponseType( type: any, checker: any ): boolean
 {
-    const name = type.aliasSymbol?.escapedName?.toString() || type.symbol?.name;
+    const name = getTypeName( type );
 
     if( name === 'Response' || name === 'ServerResponse' || name === 'ReadableStream' || name === 'Buffer' )
     {
         return true;
     }
 
-    const typeStr = checker.typeToString( type );
+    const typeStr = typeToString( checker, type );
 
     return typeStr === 'Response'
         || typeStr === 'ServerResponse'
@@ -613,19 +667,20 @@ function isResponseType( type: ts.Type, checker: ts.TypeChecker ): boolean
         || typeStr.startsWith( 'Buffer<' );
 }
 
-function stripResponseBranches( type: ts.Type, checker: ts.TypeChecker ): ts.Type | undefined
+function stripResponseBranches( type: any, checker: any ): any | undefined
 {
     if( isResponseType( type, checker ) || isNeverType( type, checker ))
     {
         return undefined;
     }
 
-    if( !type.isUnion())
+    if( !isUnionType( type ))
     {
         return type;
     }
 
-    const remaining = type.types.filter( arm => !isResponseType( arm, checker ) && !isNeverType( arm, checker ));
+    const types = getUnionOrIntersectionTypes( type );
+    const remaining = types.filter( arm => !isResponseType( arm, checker ) && !isNeverType( arm, checker ));
 
     if( remaining.length === 0 )
     {
@@ -637,17 +692,17 @@ function stripResponseBranches( type: ts.Type, checker: ts.TypeChecker ): ts.Typ
         return remaining[0];
     }
 
-    if( remaining.length === type.types.length )
+    if( remaining.length === types.length )
     {
         return type;
     }
 
-    return ( checker as any ).getUnionType ? ( checker as any ).getUnionType( remaining ) : type;
+    return createSyntheticUnionType( remaining, checker );
 }
 
-function isAnyOrUnknownType( type: ts.Type ): boolean
+function isAnyOrUnknownType( type: any ): boolean
 {
-    return ( type.flags & ( ts.TypeFlags.Any | ts.TypeFlags.Unknown )) !== 0;
+    return ( getTypeFlags( type ) & ( TypeFlags.Any | TypeFlags.Unknown )) !== 0;
 }
 
 /**
@@ -655,22 +710,22 @@ function isAnyOrUnknownType( type: ts.Type ): boolean
  * map a return statement's inferred expression type to the matching declared arm so that
  * an open `object` arm or declared DTO arm is used rather than raw expression type `bType`.
  */
-function resolveDeclaredBranchType( bType: ts.Type, declaredUnion: ts.UnionType, checker: ts.TypeChecker ): ts.Type
+function resolveDeclaredBranchType( bType: any, declaredUnion: any, checker: any ): any
 {
     if( isVoidType( bType, checker ) || isResponseType( bType, checker ) || isNeverType( bType, checker ) || isAnyOrUnknownType( bType ))
     {
         return bType;
     }
 
-    if( bType.isUnion())
+    if( isUnionType( bType ))
     {
-        const mapped = bType.types.map( arm => resolveDeclaredBranchType( arm, declaredUnion, checker ));
+        const mapped = getUnionOrIntersectionTypes( bType ).map( arm => resolveDeclaredBranchType( arm, declaredUnion, checker ));
 
-        return ( checker as any ).getUnionType ? ( checker as any ).getUnionType( mapped ) : bType;
+        return createSyntheticUnionType( mapped, checker );
     }
 
-    const candidateArms = declaredUnion.types.filter( arm =>
-        checker.isTypeAssignableTo( bType, arm ) || checker.isTypeAssignableTo( arm, bType )
+    const candidateArms = getUnionOrIntersectionTypes( declaredUnion ).filter( arm =>
+        isTypeAssignableTo( checker, bType, arm ) || isTypeAssignableTo( checker, arm, bType )
     );
 
     if( candidateArms.length === 1 )
@@ -678,35 +733,35 @@ function resolveDeclaredBranchType( bType: ts.Type, declaredUnion: ts.UnionType,
         return candidateArms[0];
     }
 
-    if( candidateArms.length > 1 && ( checker as any ).getUnionType )
+    if( candidateArms.length > 1 )
     {
-        return ( checker as any ).getUnionType( candidateArms );
+        return createSyntheticUnionType( candidateArms, checker );
     }
 
     return bType;
 }
 
 /** The declared return type with `Promise<...>` peeled off, with union synthesis for unannotated multi-branch returns. */
-export function unwrapReturnType( member: ts.MethodDeclaration, checker: ts.TypeChecker ): { type : ts.Type, isPromise : boolean } | undefined
+export function unwrapReturnType( member: any, checker: any ): { type : any, isPromise : boolean } | undefined
 {
-    const signature = checker.getSignatureFromDeclaration( member );
+    const signature = getSignatureFromDeclaration( checker, member );
 
     if( !signature ){ return undefined }
 
-    let type = checker.getReturnTypeOfSignature( signature );
+    let type = getReturnTypeOfSignature( checker, signature );
     let isPromise = false;
 
-    if( type.symbol?.name === 'Promise' )
+    if( getSymbolName( getTypeSymbol( type )) === 'Promise' )
     {
         isPromise = true;
-        const typeArgs = checker.getTypeArguments( type as ts.TypeReference ) || ( type as ts.TypeReference ).typeArguments;
+        const typeArgs = getTypeArguments( checker, type );
 
         if( typeArgs && typeArgs[0])
         {
             type = typeArgs[0];
         }
     }
-    else if( member.modifiers?.some( m => m.kind === ts.SyntaxKind.AsyncKeyword ))
+    else if( member.modifiers?.some(( m: any ) => m.kind === SyntaxKind.AsyncKeyword ))
     {
         isPromise = true;
     }
@@ -715,13 +770,13 @@ export function unwrapReturnType( member: ts.MethodDeclaration, checker: ts.Type
     if( !member.type && member.body )
     {
         const returnStatements = collectReturnStatements( member.body );
-        const branchTypes: ts.Type[] = [];
+        const branchTypes: any[] = [];
 
         for( const stmt of returnStatements )
         {
             const branchType = stmt.expression
-                ? unwrapTypeIfPromise( checker.getTypeAtLocation( stmt.expression ), checker )
-                : (( checker as any ).getUndefinedType ? ( checker as any ).getUndefinedType() : checker.getVoidType());
+                ? unwrapTypeIfPromise( getTypeAtLocation( checker, stmt.expression ), checker )
+                : getUndefinedType( checker );
 
             if( !isNeverType( branchType, checker ) && !isResponseType( branchType, checker ))
             {
@@ -733,51 +788,52 @@ export function unwrapReturnType( member: ts.MethodDeclaration, checker: ts.Type
 
         if( uniqueHashes.size > 1 )
         {
-            type = ( checker as any ).getUnionType( branchTypes );
+            type = createSyntheticUnionType( branchTypes, checker );
         }
     }
 
     return { type, isPromise };
 }
 
-function isVoidType( type: ts.Type, checker: ts.TypeChecker ): boolean
+function isVoidType( type: any, checker: any ): boolean
 {
-    const asString = checker.typeToString( type );
+    const asString = typeToString( checker, type );
+    const flags = getTypeFlags( type );
 
-    return asString === 'void' || asString === 'undefined' || ( type.flags & ts.TypeFlags.Void ) !== 0 || ( type.flags & ts.TypeFlags.Undefined ) !== 0;
+    return asString === 'void' || asString === 'undefined' || ( flags & TypeFlags.Void ) !== 0 || ( flags & TypeFlags.Undefined ) !== 0;
 }
 
 /** True when a type is (structurally or by name) a valid `@Seo` return: void | SeoForward | unions thereof. */
-function isSeoCompatibleReturnType( type: ts.Type, checker: ts.TypeChecker ): boolean
+function isSeoCompatibleReturnType( type: any, checker: any ): boolean
 {
     if( isVoidType( type, checker )){ return true }
 
-    if( type.isUnion())
+    if( isUnionType( type ))
     {
-        return type.types.every( t => isSeoCompatibleReturnType( t, checker ));
+        return getUnionOrIntersectionTypes( type ).every( t => isSeoCompatibleReturnType( t, checker ));
     }
 
-    const name = type.aliasSymbol?.escapedName?.toString() || type.symbol?.name;
+    const name = getTypeName( type );
 
     if( name === 'SeoForward' ){ return true }
 
-    const method = checker.getPropertyOfType( type, 'method' );
-    const pathProp = checker.getPropertyOfType( type, 'path' );
+    const method = getPropertyOfType( checker, type, 'method' );
+    const pathProp = getPropertyOfType( checker, type, 'path' );
 
     if( !method || !pathProp ){ return false }
 
-    const methodDecl = method.valueDeclaration || method.declarations?.[0];
-    const pathDecl = pathProp.valueDeclaration || pathProp.declarations?.[0];
+    const methodDecl = getSymbolDeclaration( method );
+    const pathDecl = getSymbolDeclaration( pathProp );
 
     if( !methodDecl || !pathDecl ){ return false }
 
-    const methodType = checker.getTypeOfSymbolAtLocation( method, methodDecl );
-    const pathType = checker.getTypeOfSymbolAtLocation( pathProp, pathDecl );
-    const methodStr = checker.typeToString( methodType );
-    const pathStr = checker.typeToString( pathType );
+    const methodType = getTypeOfSymbolAtLocation( checker, method, methodDecl );
+    const pathType = getTypeOfSymbolAtLocation( checker, pathProp, pathDecl );
+    const methodStr = typeToString( checker, methodType );
+    const pathStr = typeToString( checker, pathType );
 
-    return (( methodType.flags & ts.TypeFlags.StringLike ) !== 0 || methodStr === 'string' )
-        && (( pathType.flags & ts.TypeFlags.StringLike ) !== 0 || pathStr === 'string' );
+    return (( getTypeFlags( methodType ) & TypeFlags.StringLike ) !== 0 || methodStr === 'string' )
+        && (( getTypeFlags( pathType ) & TypeFlags.StringLike ) !== 0 || pathStr === 'string' );
 }
 
 /** How an HTTP method decorator maps onto the runtime endpoint shape. */
@@ -792,26 +848,26 @@ const METHOD_KINDS: Record<string, { httpMethod : string, meta : 'sse' | 'ws' | 
  * Analysis pass: fills the registry with endpoints and validators for one source file, and
  * writes the static `__injections__` table onto every DI-relevant class.
  */
-export function transformer( program: ts.Program, registry: ProjectRegistry, reporter?: DiagnosticReporter ) 
+export function transformer( program: any, registry: ProjectRegistry, reporter?: DiagnosticReporter ) 
 {
-    const checker = program.getTypeChecker();
+    const checker = getProgramChecker( program );
     const diagnostics = reporter ?? new DiagnosticReporter();
     // Nobody else holds this reporter, so problems have to be raised here to be seen.
     const ownsDiagnostics = reporter === undefined;
 
-    return ( context: ts.TransformationContext ) => 
+    return ( context?: any ) => 
     {
-        return ( sourceFile: ts.SourceFile ) => 
+        return ( sourceFile: any ) => 
         {
             const collector = new MetadataCollector( checker, registry, diagnostics );
-            const returnSerializerMap = new Map<ts.ReturnStatement, string>();
+            const returnSerializerMap = new Map<any, string>();
 
             // Check for invalid decorator usages
-            const checkDecorators = ( node: ts.Node ) => 
+            const checkDecorators = ( node: any ) => 
             {
-                if( ts.canHaveDecorators( node ))
+                if( canHaveDecorators( node ))
                 {
-                    const decorators = ts.getDecorators( node );
+                    const decorators = getDecorators( node );
 
                     if( decorators ) 
                     {
@@ -819,7 +875,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                         {
                             const expr = dec.expression;
 
-                            if( ts.isCallExpression( expr ) && ts.isIdentifier( expr.expression ) && expr.expression.text === 'Inject' && expr.arguments.length === 0 ) 
+                            if( isCallExpression( expr ) && isIdentifier( expr.expression ) && expr.expression.text === 'Inject' && expr.arguments.length === 0 ) 
                             {
                                 diagnostics.error(
                                     expr,
@@ -828,23 +884,23 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                 );
                             }
 
-                            const decIdent = ts.isCallExpression( expr ) ? expr.expression : expr;
+                            const decIdent = isCallExpression( expr ) ? expr.expression : expr;
 
-                            if( ts.isIdentifier( decIdent ) && decIdent.text === 'Inject' && ts.isPropertyDeclaration( node ) && ts.isPrivateIdentifier( node.name ))
+                            if( isIdentifier( decIdent ) && decIdent.text === 'Inject' && isPropertyDeclaration( node ) && isPrivateIdentifier( node.name ))
                             {
                                 diagnostics.error(
                                     node.name,
                                     DiagnosticCode.DECORATOR_MISUSE,
-                                    `Decorator "@Inject" cannot be applied to ECMAScript private field "${node.name.getText()}". Use a standard or TypeScript "private" property instead.`
+                                    `Decorator "@Inject" cannot be applied to ECMAScript private field "${getNodeText( node.name )}". Use a standard or TypeScript "private" property instead.`
                                 );
                             }
 
-                            const reviverIdent = ts.isCallExpression( expr ) ? expr.expression : expr;
+                            const reviverIdent = isCallExpression( expr ) ? expr.expression : expr;
 
-                            if( ts.isIdentifier( reviverIdent ) && reviverIdent.text === 'Reviver' )
+                            if( isIdentifier( reviverIdent ) && reviverIdent.text === 'Reviver' )
                             {
-                                const emptyCall = ts.isCallExpression( expr ) && expr.arguments.length === 0;
-                                const bare = ts.isIdentifier( expr );
+                                const emptyCall = isCallExpression( expr ) && expr.arguments.length === 0;
+                                const bare = isIdentifier( expr );
 
                                 if( bare || emptyCall )
                                 {
@@ -858,15 +914,15 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                         }
                     }
                 }
-                ts.forEachChild( node, checkDecorators );
+                forEachChild( node, checkDecorators );
             };
             checkDecorators( sourceFile );
 
             for( const statement of sourceFile.statements ) 
             {
-                if( ts.isClassDeclaration( statement )) 
+                if( isClassDeclaration( statement )) 
                 {
-                    const decorators = ts.getDecorators( statement );
+                    const decorators = getDecorators( statement );
                     const controllerDec = findDecoratorNamed( decorators, 'Controller' );
                     const injectableDec = findDecoratorNamed( decorators, 'Injectable' );
 
@@ -938,22 +994,22 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                             ? classMeta.revivers[classMeta.revivers.length - 1]
                             : undefined;
 
-                        const type = checker.getTypeAtLocation( statement );
+                        const type = getTypeAtLocation( checker, statement );
 
-                        for( const symbol of type.getProperties()) 
+                        for( const symbol of getPropertiesOfType( checker, type )) 
                         {
-                            const member = symbol.valueDeclaration || symbol.declarations?.[0];
+                            const member = getSymbolDeclaration( symbol );
 
-                            if( member && ts.isMethodDeclaration( member )) 
+                            if( member && isMethodDeclaration( member )) 
                             {
-                                const mDecs = ts.getDecorators( member );
-                                const httpDecs: ts.Decorator[] = [];
+                                const mDecs = getDecorators( member );
+                                const httpDecs: any[] = [];
 
                                 if( mDecs )
                                 {
                                     for( const d of mDecs )
                                     {
-                                        if( ts.isCallExpression( d.expression ) && HTTP_METHOD_DECORATORS.includes( d.expression.expression.getText()))
+                                        if( isCallExpression( d.expression ) && HTTP_METHOD_DECORATORS.includes( getNodeText( d.expression.expression )))
                                         {
                                             httpDecs.push( d );
                                         }
@@ -973,7 +1029,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                     diagnostics.error(
                                         member,
                                         DiagnosticCode.DECORATOR_MISUSE,
-                                        `Method "${member.name.getText()}" cannot be both @Seo and @Internal`
+                                        `Method "${getNodeText( member.name )}" cannot be both @Seo and @Internal`
                                     );
                                 }
 
@@ -1002,11 +1058,11 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
 
                                 if( isSeo && returned && !isSeoCompatibleReturnType( returned.type, checker ))
                                 {
-                                    const returnTypeStr = checker.typeToString( returned.type );
+                                    const returnTypeStr = typeToString( checker, returned.type );
                                     diagnostics.error(
                                         member,
                                         DiagnosticCode.INVALID_SIGNATURE,
-                                        `Method "${member.name.getText()}" decorated with @Seo must return SeoForward | void`
+                                        `Method "${getNodeText( member.name )}" decorated with @Seo must return SeoForward | void`
                                         + `${returned.isPromise ? ' (or Promise of that)' : ''}. Found: `
                                         + `${returned.isPromise ? 'Promise<' + returnTypeStr + '>' : returnTypeStr}`
                                     );
@@ -1014,10 +1070,10 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
 
                                 for( const httpDec of httpDecs )
                                 {
-                                    const httpCall = httpDec.expression as ts.CallExpression;
-                                    const method = httpCall.expression.getText();
+                                    const httpCall = httpDec.expression as any;
+                                    const method = getNodeText( httpCall.expression );
                                     const pathArg = httpCall.arguments[0];
-                                    const routePath = pathArg && ( ts.isStringLiteral( pathArg ) || ts.isNoSubstitutionTemplateLiteral( pathArg ))
+                                    const routePath = pathArg && ( isStringLiteral( pathArg ) || isNoSubstitutionTemplateLiteral( pathArg ))
                                         ? pathArg.text
                                         : '';
 
@@ -1037,11 +1093,11 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                     {
                                         if( returned && !isVoidType( returned.type, checker )) 
                                         {
-                                            const returnTypeStr = checker.typeToString( returned.type );
+                                            const returnTypeStr = typeToString( checker, returned.type );
                                             diagnostics.error(
                                                 member,
                                                 DiagnosticCode.INVALID_SIGNATURE,
-                                                `Method "${member.name.getText()}" decorated with @Head must return void or Promise<void>. Found: ${returned.isPromise ? 'Promise<' + returnTypeStr + '>' : returnTypeStr}`
+                                                `Method "${getNodeText( member.name )}" decorated with @Head must return void or Promise<void>. Found: ${returned.isPromise ? 'Promise<' + returnTypeStr + '>' : returnTypeStr}`
                                             );
                                         }
                                     }
@@ -1066,7 +1122,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
 
                                         if( !isVoid && !isResponse && !isNever && !isWs )
                                         {
-                                            const typeForValidator: ts.Type | undefined = isSse
+                                            const typeForValidator: any | undefined = isSse
                                                 ? unwrapSsePayloadType( returnType, checker )
                                                 : stripResponseBranches( returnType, checker );
 
@@ -1089,7 +1145,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                                 }
                                                 returnTypeSerializerHash = serKey;
 
-                                                if( member.body && !isSse && returned.type.isUnion())
+                                                if( member.body && !isSse && isUnionType( returned.type ))
                                                 {
                                                     const returnStmts = collectReturnStatements( member.body );
 
@@ -1097,7 +1153,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                                     {
                                                         if( returnStmt.expression )
                                                         {
-                                                            const rawBType = unwrapTypeIfPromise( checker.getTypeAtLocation( returnStmt.expression ), checker );
+                                                            const rawBType = unwrapTypeIfPromise( getTypeAtLocation( checker, returnStmt.expression ), checker );
                                                             const resolvedBType = member.type
                                                                 ? resolveDeclaredBranchType( rawBType, returned.type, checker )
                                                                 : rawBType;
@@ -1131,7 +1187,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
 
                                     const endpoint: any = {
                                         controller   : controllerName,
-                                        methodName   : member.name.getText(),
+                                        methodName   : getNodeText( member.name ),
                                         httpMethod,
                                         path         : fullPath,
                                         params       : paramsMetadata,
@@ -1223,7 +1279,7 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                     }
 
                     const possibleGuardName = statement.name?.text;
-                    const useMethod = statement.members.find( m => ts.isMethodDeclaration( m ) && m.name.getText() === 'use' ) as ts.MethodDeclaration | undefined;
+                    const useMethod = statement.members.find(( m: any ) => isMethodDeclaration( m ) && getNodeText( m.name ) === 'use' ) as any;
                     const isMiddlewareImpl = classImplementsInterface( statement, 'Middleware' );
                     const isInterceptorImpl = classImplementsInterface( statement, 'Interceptor' );
                     const isGuardImpl = isStandaloneGuardClass( statement );
@@ -1261,11 +1317,13 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
 
             if( ownsDiagnostics ) { diagnostics.throwIfErrors() }
 
-            if( context && typeof context.factory !== 'undefined' ) 
+            const shouldRewrite = ( context && typeof context.factory !== 'undefined' ) || ( isTs7 && context === undefined );
+
+            if( shouldRewrite ) 
             {
-                const visit = ( node: ts.Node ): ts.Node => 
+                const visit = ( node: any ): any => 
                 {
-                    if( ts.isReturnStatement( node ))
+                    if( isReturnStatement( node ))
                     {
                         if( returnSerializerMap.has( node ))
                         {
@@ -1273,21 +1331,21 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
 
                             if( node.expression )
                             {
-                                const wrappedExpr = ts.factory.createCallExpression(
-                                    ts.factory.createIdentifier( '__withSer' ),
+                                const wrappedExpr = factory.createCallExpression(
+                                    factory.createIdentifier( '__withSer' ),
                                     undefined,
                                     [
-                                        ts.visitNode( node.expression, visit ) as ts.Expression,
-                                        ts.factory.createIdentifier( `__ser_${serKey}` )
+                                        visitNode( node.expression, visit ),
+                                        factory.createIdentifier( `__ser_${serKey}` )
                                     ]
                                 );
 
-                                return ts.factory.updateReturnStatement( node, wrappedExpr );
+                                return factory.updateReturnStatement( node, wrappedExpr );
                             }
                         }
                     }
 
-                    if( ts.isClassDeclaration( node )) 
+                    if( isClassDeclaration( node )) 
                     {
                         const className = node.name?.text || 'Anonymous';
                         const isController = registry.controllers.has( className );
@@ -1296,29 +1354,29 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                         const isGuard = registry.guards.has( className );
                         const isInterceptor = registry.interceptors.has( className );
 
-                        const updatedMembers = node.members.map( member => ts.visitNode( member, visit ) as ts.ClassElement );
+                        const updatedMembers = node.members.map(( member: any ) => visitNode( member, visit ));
 
                         if( isController || isProvider || isModule || isGuard || isInterceptor || isRelevantSourceClass( node )) 
                         {
                             const constructorDeps = findConstructorDeps( node, checker ) || [];
                             const propertyDeps = resolvePropertyDeps( node, checker ) || {};
 
-                            const injectionsObj = ts.factory.createObjectLiteralExpression([
-                                ts.factory.createPropertyAssignment(
+                            const injectionsObj = factory.createObjectLiteralExpression([
+                                factory.createPropertyAssignment(
                                     'constructorDeps',
-                                    ts.factory.createArrayLiteralExpression(
-                                        constructorDeps.map( dep => ts.factory.createStringLiteral( dep ))
+                                    factory.createArrayLiteralExpression(
+                                        constructorDeps.map( dep => factory.createStringLiteral( dep ))
                                     )
                                 ),
-                                ts.factory.createPropertyAssignment(
+                                factory.createPropertyAssignment(
                                     'propertyDeps',
-                                    ts.factory.createObjectLiteralExpression(
+                                    factory.createObjectLiteralExpression(
                                         Object.entries( propertyDeps ).map(([propName, depToken]) =>
-                                            ts.factory.createPropertyAssignment(
+                                            factory.createPropertyAssignment(
                                                 /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test( propName )
-                                                    ? ts.factory.createIdentifier( propName )
-                                                    : ts.factory.createStringLiteral( propName ),
-                                                ts.factory.createStringLiteral( depToken )
+                                                    ? factory.createIdentifier( propName )
+                                                    : factory.createStringLiteral( propName ),
+                                                factory.createStringLiteral( depToken )
                                             )
                                         ),
                                         true
@@ -1326,40 +1384,40 @@ export function transformer( program: ts.Program, registry: ProjectRegistry, rep
                                 )
                             ], true );
 
-                            const injectionsProperty = ts.factory.createPropertyDeclaration(
+                            const injectionsProperty = factory.createPropertyDeclaration(
                                 [
-                                    ts.factory.createModifier( ts.SyntaxKind.StaticKeyword )
+                                    factory.createModifier( SyntaxKind.StaticKeyword )
                                 ],
-                                ts.factory.createIdentifier( '__injections__' ),
+                                factory.createIdentifier( '__injections__' ),
                                 undefined,
                                 undefined,
                                 injectionsObj
                             );
 
-                            return ts.factory.updateClassDeclaration(
+                            return factory.updateClassDeclaration(
                                 node,
                                 node.modifiers,
                                 node.name,
                                 node.typeParameters,
                                 node.heritageClauses,
-                                ts.factory.createNodeArray([ injectionsProperty, ...updatedMembers ])
+                                factory.createNodeArray([ injectionsProperty, ...updatedMembers ])
                             );
                         }
 
-                        return ts.factory.updateClassDeclaration(
+                        return factory.updateClassDeclaration(
                             node,
                             node.modifiers,
                             node.name,
                             node.typeParameters,
                             node.heritageClauses,
-                            ts.factory.createNodeArray( updatedMembers )
+                            factory.createNodeArray( updatedMembers )
                         );
                     }
 
-                    return ts.visitEachChild( node, visit, context );
+                    return visitEachChild( node, visit, context );
                 };
 
-                return ts.visitNode( sourceFile, visit ) as ts.SourceFile;
+                return visitNode( sourceFile, visit );
             }
 
             return sourceFile;
