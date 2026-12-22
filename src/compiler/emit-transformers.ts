@@ -45,11 +45,17 @@ export function collectBeforePluginIds( plugins: readonly TsPatchPlugin[] | unde
     return listed;
 }
 
+export interface CreateBeforeTransformersOptions
+{
+    skipStaticDiagnostics? : boolean
+}
+
 export function createBeforeTransformers(
     program   : any,
     extras    : PluginExtras | undefined,
     plugins   : readonly TsPatchPlugin[] | undefined,
-    configDir : string
+    configDir : string,
+    options?  : CreateBeforeTransformersOptions
 ): any[]
 {
     const require = createRequire( path.join( configDir, 'package.json' ));
@@ -58,7 +64,15 @@ export function createBeforeTransformers(
     for( const id of collectBeforePluginIds( plugins ))
     {
         const factory = loadTransformerFactory( id, require );
-        factories.push( factory( program ));
+
+        if( id === TYPECHECKER_TRANSFORM && options?.skipStaticDiagnostics )
+        {
+            factories.push( factory( program, { skipDiagnostics : true }));
+        }
+        else
+        {
+            factories.push( factory( program ));
+        }
     }
 
     factories.push( compilerPlugin( program, undefined, extras ));

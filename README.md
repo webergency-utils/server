@@ -44,7 +44,7 @@ const server = new Server({
 await server.start();
 ```
 
-Controllers must be compiled with `webergency-tsc` (or the transformer / `register` host) so `Symbol.for` route meta exists before `start()`.
+Controllers must be compiled with `webergency-tsc`, one of the bundler plugins (`@webergency-utils/server/vite`, `/rollup`, `/esbuild`, `/webpack`, `/unplugin`), or the transformer / `register` host so `Symbol.for` route meta exists before `start()`.
 
 ## Installation & Setup
 
@@ -53,7 +53,7 @@ npm install @webergency-utils/server
 npm install -D typescript
 ```
 
-**Runtime dependency:** `@webergency-utils/typechecker` (`^0.13.0`; validators, parsers, serializers, and TS 5/6/7.1+ compatibility layer — pulled in automatically).  
+**Runtime dependency:** `@webergency-utils/typechecker` (`^0.15.0`; validators, parsers, serializers, and TS 5/6/7.1+ compatibility layer — pulled in automatically).  
 **Peer dependency:** `typescript` `^5 || ^6 || ^7.1` (optional at runtime; required for the AOT transformer / CLI. TypeScript `7.0.x` is unsupported).  
 **Engines:** Node.js `>=22` (Bun and Deno are also supported via native adapters).
 
@@ -61,13 +61,53 @@ npm install -D typescript
 
 Decorators are compile-time markers. The transformer writes `Symbol.for(...)` metadata and inlined validators onto each class in the emitted JS — there is no sidecar manifest and no process-global metadata store. Validators import targeted tree-shakeable subpaths from `@webergency-utils/typechecker/runtime/*` (`typechecker@0.12.0+`).
 
-Compile with the package CLI (drop-in `tsc` wrapper). It always runs `@webergency-utils/typechecker/transformer` so `assert<T>()` is rewritten, then the server AOT plugin (and any other tsconfig `transform` plugins):
+Compile with the package CLI (drop-in `tsc` wrapper). It always runs `@webergency-utils/typechecker/transformer` so `assert<T>()` is rewritten, static constraint diagnostics (`TS90001`–`TS90003`) across TypeScript 5, 6, and 7.1+, then the server AOT plugin (and any other tsconfig `transform` plugins):
 
 ```bash
 npx webergency-tsc -p tsconfig.json
+
+# Incremental watch mode (ignores outDir / declarationDir / node_modules)
+npx webergency-tsc -w -p tsconfig.json
+
+# Configure or disable unified static constraint checks
+npx webergency-tsc -p tsconfig.json --static-check-severity warning
+npx webergency-tsc -p tsconfig.json --no-static-checks
 ```
 
-Or on **TypeScript 5/6 only**, register the transformer via [ts-patch](https://github.com/nonara/ts-patch) / your existing TS plugin host (on TypeScript 7.1+, use `webergency-tsc` or `@webergency-utils/server/register`):
+Additional flags: `-w, --watch`, `--preserveWatchOutput`, `--no-static-checks`, `--static-check-severity <error|warning>` (default: `error`).
+
+### Bundler plugins (Vite, Rollup, esbuild, Webpack / Rspack)
+
+Run server AOT (`Symbol.for` metadata + validators) and `@webergency-utils/typechecker` macro expansion in a single shared `CompatProgram` pass directly inside your bundler (supports TypeScript 5.x, 6.x, and 7.1+):
+
+```ts
+// vite.config.ts
+import { defineConfig } from 'vite';
+import serverVite from '@webergency-utils/server/vite';
+
+export default defineConfig({
+    plugins : [ serverVite({ tsconfig : './tsconfig.json' }) ]
+});
+```
+
+```ts
+// esbuild
+import esbuild from 'esbuild';
+import serverEsbuild from '@webergency-utils/server/esbuild';
+
+await esbuild.build({
+    entryPoints : [ 'src/main.ts' ],
+    bundle      : true,
+    platform    : 'node',
+    format      : 'esm',
+    outfile     : 'dist/main.mjs',
+    plugins     : [ serverEsbuild({ diagnostics : true }) ]
+});
+```
+
+Options: `tsconfig`, `cwd`, `include`, `exclude`, `typechecker` (default `true`), `transpile` (default `false`), `diagnostics` (default `false`), `importSpecifiers`.
+
+Or on **TypeScript 5/6 only**, register the transformer via [ts-patch](https://github.com/nonara/ts-patch) / your existing TS plugin host (on TypeScript 7.1+, use `webergency-tsc`, a bundler plugin such as `@webergency-utils/server/vite` / `/esbuild`, or `@webergency-utils/server/register`):
 
 ```json
 {
@@ -93,7 +133,7 @@ node --import @webergency-utils/server/register ./src/main.ts
 
 **Library packages:** compile with `webergency-tsc` (or the transformer). Do not re-bundle with tsup/esbuild in a way that strips `Symbol.for(...)` or `__injections__`. Guard `@Header` / `@Request` AOT lives on the guard class (`webergency.server.guard`); apps only need `@Protect(LibGuard)` plus their own webergency-tsc emit. See [ADR 0009](docs/adr/0009-portable-host-aot.md).
 
-This package’s `npm run build` is `webergency-tsc` (ESM + `.d.ts`) then tsup CJS. `prepublishOnly` runs that build before `npm publish`.
+This package’s `npm run build` is `webergency-tsc` (ESM + `.d.ts`) then tsup CJS with native `.d.cts` emit derived from `.d.ts`. `prepublishOnly` runs that build before `npm publish`.
 
 Entry points:
 
@@ -102,6 +142,12 @@ Entry points:
 | `@webergency-utils/server` | Runtime API |
 | `@webergency-utils/server/transformer` | AOT compiler plugin & `SwaggerSpecGenerator` |
 | `@webergency-utils/server/register` | Optional load-time AOT host |
+| `@webergency-utils/server/unplugin` | Framework-agnostic AOT bundler controller & adapters |
+| `@webergency-utils/server/vite` | Vite / Vitest AOT plugin (`enforce: 'pre'`, HMR) |
+| `@webergency-utils/server/rollup` | Rollup AOT plugin |
+| `@webergency-utils/server/esbuild` | esbuild AOT plugin (inline source maps, `watchFiles`) |
+| `@webergency-utils/server/webpack` | Webpack / Rspack AOT plugin |
+| `@webergency-utils/server/webpack-loader` | Webpack loader backing `@webergency-utils/server/webpack` |
 
 ## Architecture & Internals
 
@@ -117,7 +163,7 @@ Entry points:
 10. **Health** — Optional `health` probes answer before routing: liveness while the process can answer, readiness only when bootstrapped, listening, and not shutting down. OpenTelemetry is left to consumer interceptors / `Server` events — see `docs/adr/0005-observability.md`.
 11. **ServerRequest / ServerResponse** — Sealed facades injected by `@Request` / `@Response` (and middleware). Not Fetch types. Buffered uploads via `req.formData()` / `req.file()`; streaming multipart via `@File` / `req.multipart()` / `req.upload()` (MultiBuffer parser). See `docs/adr/0006-server-request-response.md` and `docs/adr/0007-file-uploads-multipart.md`.
 
-**Dependencies:** `@webergency-utils/typechecker` supplies runtime validators referenced by AOT-emitted code and the unified TypeScript compatibility layer. Peer `typescript` (`^5 || ^6 || ^7.1`; `7.0.x` unsupported) is required for `webergency-tsc`, the transformer plugin, and `register`. Dual package: ESM (`.js`) and CommonJS (`.cjs`) via conditional `exports`.
+**Dependencies:** `@webergency-utils/typechecker` supplies runtime validators referenced by AOT-emitted code and the unified TypeScript compatibility layer. Peer `typescript` (`^5 || ^6 || ^7.1`; `7.0.x` unsupported) is required for `webergency-tsc`, the transformer plugin, the bundler plugins (`/unplugin`, `/vite`, `/rollup`, `/esbuild`, `/webpack`), and `register`. Dual package: ESM (`.js`) and CommonJS (`.cjs`) via conditional `exports`.
 
 ## Glossary
 
@@ -131,7 +177,7 @@ Entry points:
 * **Guard / Interceptor / Middleware** — Auth gate, wrap-around handler, and pre-handler hooks.
 * **Adapter** — Runtime bridge (`Node` / `Bun` / `Deno`) under `Server`.
 * **ApplicationRegistry** — Per-instance route/DI registry filled from `Symbol.for` meta at bootstrap.
-* **`webergency-tsc`** — CLI that runs `tsc` with the Webergency AOT transformer.
+* **`webergency-tsc`** — CLI that runs `tsc` with the Webergency AOT transformer, unified static constraint diagnostics (`TS90001`–`TS90003`) across TypeScript 5/6/7.1+, and incremental `--watch` mode.
 
 ## API Reference
 
@@ -448,7 +494,7 @@ await server.start();
 
 **Cause:** Controllers were not compiled with the Webergency transformer.  
 **Check:** Emitted class JS assigns `Symbol.for('webergency.server.controller')`.  
-**Fix:** Compile with `npx webergency-tsc` (or the transformer plugin / `@webergency-utils/server/register`) before `server.start()`.
+**Fix:** Compile with `npx webergency-tsc` (or a bundler plugin such as `@webergency-utils/server/vite` / `/esbuild`, the transformer plugin, or `@webergency-utils/server/register`) before `server.start()`.
 
 ### `@Body` returns 415
 

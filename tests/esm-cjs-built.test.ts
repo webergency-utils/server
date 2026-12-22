@@ -30,7 +30,31 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
         'dist/compiler/cli.js',
         'dist/compiler/cli.cjs',
         'dist/compiler/cli.d.ts',
-        'dist/compiler/cli.d.cts'
+        'dist/compiler/cli.d.cts',
+        'dist/compiler/unplugin.js',
+        'dist/compiler/unplugin.cjs',
+        'dist/compiler/unplugin.d.ts',
+        'dist/compiler/unplugin.d.cts',
+        'dist/compiler/vite.js',
+        'dist/compiler/vite.cjs',
+        'dist/compiler/vite.d.ts',
+        'dist/compiler/vite.d.cts',
+        'dist/compiler/rollup.js',
+        'dist/compiler/rollup.cjs',
+        'dist/compiler/rollup.d.ts',
+        'dist/compiler/rollup.d.cts',
+        'dist/compiler/esbuild.js',
+        'dist/compiler/esbuild.cjs',
+        'dist/compiler/esbuild.d.ts',
+        'dist/compiler/esbuild.d.cts',
+        'dist/compiler/webpack.js',
+        'dist/compiler/webpack.cjs',
+        'dist/compiler/webpack.d.ts',
+        'dist/compiler/webpack.d.cts',
+        'dist/compiler/webpack-loader.js',
+        'dist/compiler/webpack-loader.cjs',
+        'dist/compiler/webpack-loader.d.ts',
+        'dist/compiler/webpack-loader.d.cts'
     ];
 
     it( 'emits ESM (.js) and CJS (.cjs) artifacts for public entry points', () =>
@@ -102,6 +126,18 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
                 'dir'
             );
 
+            const tsPkg = JSON.parse( fs.readFileSync( path.join( root, 'node_modules/typescript/package.json' ), 'utf8' )) as { version : string };
+            const isTs7 = Number( tsPkg.version.split( '.' )[0]) >= 7;
+            const paths: Record<string, string[]> = {};
+
+            if( isTs7 )
+            {
+                const ts6Dir = path.join( root, 'node_modules/@typescript/typescript6' );
+                fs.mkdirSync( path.join( tmpDir, 'node_modules/@typescript' ), { recursive : true });
+                fs.symlinkSync( ts6Dir, path.join( tmpDir, 'node_modules/@typescript/typescript6' ), 'dir' );
+                paths.typescript = [ './node_modules/@typescript/typescript6/lib/typescript.d.ts' ];
+            }
+
             fs.writeFileSync(
                 path.join( tmpDir, 'tsconfig.json' ),
                 JSON.stringify({
@@ -113,7 +149,8 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
                         strict           : true,
                         noEmit           : true,
                         skipLibCheck     : false,
-                        types            : [ 'node' ]
+                        types            : [ 'node' ],
+                        ...( Object.keys( paths ).length > 0 ? { paths } : {})
                     },
                     include : [ 'consumer-cjs.cts', 'consumer-esm.mts' ]
                 }, null, 4 )
@@ -125,6 +162,12 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
                     "import server = require( '@webergency-utils/server' );",
                     "import transformer = require( '@webergency-utils/server/transformer' );",
                     "import register = require( '@webergency-utils/server/register' );",
+                    "import unplugin = require( '@webergency-utils/server/unplugin' );",
+                    "import vite = require( '@webergency-utils/server/vite' );",
+                    "import rollup = require( '@webergency-utils/server/rollup' );",
+                    "import esbuild = require( '@webergency-utils/server/esbuild' );",
+                    "import webpack = require( '@webergency-utils/server/webpack' );",
+                    "import wpLoader = require( '@webergency-utils/server/webpack-loader' );",
                     'const instance: server.Server = new server.Server({ port: 0 });',
                     'const reqTypeCheck: server.EndpointRequest | null = null;',
                     'const registry: transformer.ProjectRegistry = transformer.createRegistry();',
@@ -132,7 +175,9 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
                     'const hooksInstalled: boolean = register.installRegisterHooks();',
                     'const fmt: server.FormatValidator = ( v: unknown ) => typeof v === "string";',
                     'server.registerFormat( "custom-test", fmt );',
-                    'void instance; void reqTypeCheck; void registry; void plugin; void hooksInstalled;'
+                    'const upOpts: unplugin.ServerBundlerOptions = { diagnostics: true };',
+                    'void instance; void reqTypeCheck; void registry; void plugin; void hooksInstalled;',
+                    'void upOpts; void vite.serverVite; void rollup.serverRollup; void esbuild.serverEsbuild; void webpack.serverWebpack; void wpLoader.default;'
                 ].join( '\n' )
             );
 
@@ -142,13 +187,21 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
                     "import { Server, registerFormat, type EndpointRequest, type FormatValidator } from '@webergency-utils/server';",
                     "import plugin, { createRegistry, type ProjectRegistry } from '@webergency-utils/server/transformer';",
                     "import { installRegisterHooks } from '@webergency-utils/server/register';",
+                    "import serverPlugin, { type ServerBundlerOptions } from '@webergency-utils/server/unplugin';",
+                    "import serverVite from '@webergency-utils/server/vite';",
+                    "import serverRollup from '@webergency-utils/server/rollup';",
+                    "import serverEsbuild from '@webergency-utils/server/esbuild';",
+                    "import serverWebpack from '@webergency-utils/server/webpack';",
+                    "import serverWebpackLoader from '@webergency-utils/server/webpack-loader';",
                     'const instance: Server = new Server({ port: 0 });',
                     'const reqTypeCheck: EndpointRequest | null = null;',
                     'const registry: ProjectRegistry = createRegistry();',
                     'const hooksInstalled: boolean = installRegisterHooks();',
                     'const fmt: FormatValidator = ( v: unknown ) => typeof v === "string";',
                     'registerFormat( "custom-test", fmt );',
-                    'void instance; void reqTypeCheck; void registry; void plugin; void hooksInstalled;'
+                    'const upOpts: ServerBundlerOptions = { typechecker: true };',
+                    'void instance; void reqTypeCheck; void registry; void plugin; void hooksInstalled;',
+                    'void serverPlugin; void serverVite; void serverRollup; void serverEsbuild; void serverWebpack; void serverWebpackLoader; void upOpts;'
                 ].join( '\n' )
             );
 
