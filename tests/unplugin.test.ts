@@ -78,6 +78,11 @@ describe( 'server bundler plugin (unplugin)', () =>
         expect( shouldTransformServerFile( "import { assert } from '@webergency-utils/typechecker';", '/app/src/t.ts' )).toBe( true );
         expect( shouldTransformServerFile( "import { assert } from '@webergency-utils/typechecker';", '/app/src/t.ts', { typechecker : false })).toBe( false );
         expect( shouldTransformServerFile( 'export const x = 1;', '/app/src/a.ts', { include : () => true, exclude : ( id ) => id.endsWith( 'a.ts' ) })).toBe( false );
+
+        // Regression test for CodeQL js/polynomial-redos on whitespace-heavy `implements` strings
+        const start = performance.now();
+        expect( shouldTransformServerFile( 'implements ' + ' '.repeat( 100_000 ), '/app/src/a.ts' )).toBe( false );
+        expect( performance.now() - start ).toBeLessThan( 100 );
     });
 
     it( 'transforms server AOT + typechecker assert<T>() in one pass, transpiles, watches deps, and disposes', () =>

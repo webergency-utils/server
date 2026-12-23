@@ -110,7 +110,9 @@ function toEsbuildError( d: any )
 
 const DEFAULT_INCLUDE_RE = /\.(?:ts|tsx|mts|cts)$/;
 const DEFAULT_EXCLUDE_RE = /(?:^|[/\\])node_modules(?:[/\\]|$)/;
-const SERVER_DECORATOR_OR_CLASS_RE = /@(?:Controller|Injectable|Module|Get|Post|Put|Delete|Patch|Head|Options|All|Ws|Sse|MessagePattern|EventPattern|Guard|UseGuards|UseInterceptors|Param|Params|Query|Body|Headers|Header|Cookie|Cookies|File|Files)\b|implements\s+[^{]*\b(?:Guard|Interceptor|Middleware)\b/;
+const SERVER_DECORATOR_RE = /@(?:Controller|Injectable|Module|Get|Post|Put|Delete|Patch|Head|Options|All|Ws|Sse|MessagePattern|EventPattern|Guard|UseGuards|UseInterceptors|Param|Params|Query|Body|Headers|Header|Cookie|Cookies|File|Files)\b/;
+const SERVER_IMPLEMENTS_RE = /\bimplements\b/;
+const SERVER_INTERFACE_RE = /\b(?:Guard|Interceptor|Middleware)\b/;
 
 const SERVER_WEBPACK_REGISTRY_SYMBOL = Symbol.for( '@webergency-utils/server/webpackControllers' );
 
@@ -170,7 +172,7 @@ export function shouldTransformServerFile(
         return false;
     }
 
-    if( SERVER_DECORATOR_OR_CLASS_RE.test( code ))
+    if( SERVER_DECORATOR_RE.test( code ) || ( SERVER_IMPLEMENTS_RE.test( code ) && SERVER_INTERFACE_RE.test( code )))
     {
         return true;
     }

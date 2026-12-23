@@ -53,7 +53,7 @@ npm install @webergency-utils/server
 npm install -D typescript
 ```
 
-**Runtime dependency:** `@webergency-utils/typechecker` (`^0.15.0`; validators, parsers, serializers, and TS 5/6/7.1+ compatibility layer — pulled in automatically).  
+**Runtime dependency:** `@webergency-utils/typechecker` (`^0.15.1`; validators, parsers, serializers, and TS 5/6/7.1+ compatibility layer — pulled in automatically).  
 **Peer dependency:** `typescript` `^5 || ^6 || ^7.1` (optional at runtime; required for the AOT transformer / CLI. TypeScript `7.0.x` is unsupported).  
 **Engines:** Node.js `>=22` (Bun and Deno are also supported via native adapters).
 
