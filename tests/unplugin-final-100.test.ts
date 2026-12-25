@@ -85,6 +85,7 @@ describe( 'final adapter coverage', () =>
         resObj.finished = false;
         resObj.statusCode = 200;
         resObj.setHeader = vi.fn();
+        resObj.write = vi.fn(() => true );
         resObj.end = vi.fn();
         resObj.destroy = vi.fn();
         await capturedHandler!({
