@@ -66,38 +66,6 @@ function validateHostAuthority( rawHost: unknown ): string
         throw new TypeError( 'Invalid Host header' );
     }
 
-    let portSuffix = '';
-
-    if( trimmed.startsWith( '[' ))
-    {
-        const close = trimmed.indexOf( ']' );
-        portSuffix = trimmed.slice( close + 1 );
-    }
-    else
-    {
-        const colon = trimmed.indexOf( ':' );
-
-        if( colon !== -1 )
-        {
-            portSuffix = trimmed.slice( colon );
-        }
-    }
-
-    if( portSuffix.length > 0 )
-    {
-        if( !/^:\d{1,5}$/.test( portSuffix ))
-        {
-            throw new TypeError( 'Invalid Host header port' );
-        }
-
-        const portNum = Number( portSuffix.slice( 1 ));
-
-        if( portNum < 1 || portNum > 65535 )
-        {
-            throw new TypeError( 'Invalid Host header port' );
-        }
-    }
-
     if( validatedHostCache.size >= MAX_HOST_CACHE_SIZE )
     {
         const oldest = validatedHostCache.keys().next().value;

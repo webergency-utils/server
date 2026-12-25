@@ -30,17 +30,11 @@ jobs:
       - name: Build package
         run: npm run build
 
-      - name: Run Node adapter suite with coverage
-        run: npm run coverage:runtime:node
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          flags: runtime-node
-          name: runtime-node
-          files: coverage/runtime-node/lcov.info
-          fail_ci_if_error: true
+      # Node line hits come from unit-node (ci.yml) using AST-filtered V8 coverage;
+      # c8 over dist/** uses v8-to-istanbul without AST filtering and emits non-executable
+      # lines (blank/comment/brace/type) as 0-hit misses in Codecov.
+      - name: Run Node adapter suite
+        run: npm run test:runtime
 
   bun:
     name: Bun
@@ -76,6 +70,7 @@ jobs:
           flags: unit-bun
           name: unit-bun
           files: coverage/lcov.info
+          disable_search: true
           fail_ci_if_error: true
 
       # Native Bun adapter suite (JSC — c8 cannot instrument). Bun line hits come from unit-bun.
@@ -108,16 +103,8 @@ jobs:
       - name: Build package
         run: npm run build
 
-      - name: Run Deno adapter suite with coverage
-        # Use npm ci's node_modules (manual); min-dep-age=0 avoids Deno blocking
-        # freshly published workspace deps like typechecker within 24h.
-        run: npm run coverage:runtime:deno
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          flags: runtime-deno
-          name: runtime-deno
-          files: coverage/runtime-deno/lcov.info
-          fail_ci_if_error: true
+      # Use npm ci's node_modules (manual); min-dep-age=0 avoids Deno blocking
+      # freshly published workspace deps like typechecker within 24h.
+      # deno coverage --lcov does not source-map dist/ back to src/, so skip uploading an empty flag.
+      - name: Run Deno adapter suite
+        run: npm run test:deno

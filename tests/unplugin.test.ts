@@ -369,4 +369,129 @@ describe( 'server bundler plugin (unplugin)', () =>
         expect( ctrl.echo({ name : 'ok', count : 1 })).toEqual({ name : 'ok', count : 1 });
         expect(() => ctrl.echo({ name : 'ok', count : 'nope' })).toThrow();
     });
+
+    it( 'covers diagnostic formatting without file, default tsconfig discovery/fallback, esbuild error paths, and webpack-loader error paths', async () =>
+    {
+        // ServerDiagnosticError without file/start
+        const noFileErr = new ServerDiagnosticError([{ code : 99999, messageText : 'plain error' }]);
+        expect( noFileErr.message ).toBe( 'error TS99999: plain error' );
+
+        // Fallback tsconfig when no tsconfig.json exists in cwd
+        const bareDir = fs.mkdtempSync( path.join( os.tmpdir(), 'wb-unplugin-bare-' ));
+        tempDirs.push( bareDir );
+        const bareFile = path.join( bareDir, 'entry.ts' );
+        fs.writeFileSync( bareFile, [
+            "import { Controller, Get } from '@webergency-utils/server';",
+            "@Controller( '/bare' )",
+            'export class BareController { @Get( "/" ) index() { return 1; } }'
+        ].join( '\n' ), 'utf8' );
+        const bareCtrl = createServerBundlerTransformer({ cwd : bareDir });
+
+        try
+        {
+            expect( bareCtrl.transform( fs.readFileSync( bareFile, 'utf8' ), bareFile )?.code ).toContain( '/bare' );
+        }
+        finally
+        {
+            bareCtrl.dispose?.();
+        }
+
+        // Auto-discover tsconfig.json when options.tsconfig is omitted
+        const { dir } = makeTempProject({
+            'src/bad-static.ts' : [
+                "import { constraint } from '@webergency-utils/typechecker';",
+                'export const age: number & constraint.Minimum<18> = 5;'
+            ].join( '\n' ),
+            'src/ok.ts' : [
+                "import { Controller, Get } from '@webergency-utils/server';",
+                "@Controller( '/ok' )",
+                'export class OkController { @Get( "/" ) ok() { return 1; } }'
+            ].join( '\n' )
+        });
+        const autoCtrl = createServerBundlerTransformer({ cwd : dir });
+
+        try
+        {
+            const okPath = path.join( dir, 'src/ok.ts' );
+            expect( autoCtrl.transform( fs.readFileSync( okPath, 'utf8' ), okPath )?.code ).toContain( '/ok' );
+        }
+        finally
+        {
+            autoCtrl.dispose?.();
+        }
+
+        // runPluginTransform rethrows non-ServerDiagnosticError (e.g. plugin transform throwing)
+        const viteNonDiag = serverVite({ cwd : dir, exclude : () => false });
+        const badReadSpy = (): string => { throw new Error( 'boom' ) };
+        expect(() => viteNonDiag.transform.call({ error : () => {} }, badReadSpy as any, path.join( dir, 'src/ok.ts' ))).toThrow();
+        viteNonDiag.closeBundle();
+
+        // esbuild plugin: excluded file returns null, diagnostic returns errors (with & without location), non-diag throws
+        let onLoadCb: (( args: { path : string }) => any ) | undefined;
+        let onDisposeCb: (() => void ) | undefined;
+        const fakeBuild = {
+            onLoad    : ( _opts: any, cb: ( args: { path : string }) => any ) => { onLoadCb = cb },
+            onDispose : ( cb: () => void ) => { onDisposeCb = cb }
+        };
+        const esbPlugin = serverEsbuild({ cwd : dir, diagnostics : true });
+        esbPlugin.setup( fakeBuild );
+        expect( onLoadCb?.({ path : path.join( dir, 'node_modules/pkg/a.ts' ) })).toBeNull();
+
+        const badStaticPath = path.join( dir, 'src/bad-static.ts' );
+        const diagRes = onLoadCb?.({ path : badStaticPath });
+        expect( diagRes?.errors?.[0]?.location?.file ).toBeDefined();
+
+        // Non-ServerDiagnosticError rethrown from esbuild onLoad
+        expect(() => onLoadCb?.({ path : path.join( dir, 'src/missing-file.ts' ) })).toThrow();
+        onDisposeCb?.();
+
+        // Esbuild diagnostic without file/start via AOT misuse
+        const esbAot = serverEsbuild({ cwd : dir, diagnostics : true });
+        const aotBadFile = path.join( dir, 'src/no-loc.ts' );
+        fs.writeFileSync( aotBadFile, [
+            "import { Controller, Get, Reviver } from '@webergency-utils/server';",
+            "@Controller( '/r' )",
+            'export class R { @Reviver() @Get( "/" ) r() { return 1; } }'
+        ].join( '\n' ), 'utf8' );
+        esbAot.setup( fakeBuild );
+        expect( onLoadCb?.({ path : aotBadFile })?.errors?.length ).toBeGreaterThan( 0 );
+        onDisposeCb?.();
+
+        // webpack-loader: missing controller with async callback, and transform error with & without callback
+        let cbRes: any;
+        serverWebpackLoader.call(
+            {
+                resourcePath : '/x.ts',
+                getOptions   : () => ({}),
+                async        : () => ( err: any, code: string, map: any ) => { cbRes = { err, code, map } }
+            },
+            'src-code',
+            { version : 3 }
+        );
+        expect( cbRes ).toEqual({ err : null, code : 'src-code', map : { version : 3 } });
+
+        const throwingController = {
+            transform     : () => { throw new Error( 'loader-boom' ) },
+            invalidate    : () => {},
+            getWatchFiles : () => []
+        };
+        let errCbRes: any;
+        serverWebpackLoader.call(
+            {
+                resourcePath : '/x.ts',
+                getOptions   : () => ({ controller : throwingController }),
+                async        : () => ( err: any ) => { errCbRes = err }
+            },
+            'src-code'
+        );
+        expect( errCbRes?.message ).toBe( 'loader-boom' );
+
+        expect(() => serverWebpackLoader.call(
+            {
+                resourcePath : '/x.ts',
+                getOptions   : () => ({ controller : throwingController })
+            },
+            'src-code'
+        )).toThrow( 'loader-boom' );
+    });
 });

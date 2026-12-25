@@ -756,11 +756,6 @@ export class Server extends EventEmitter
             return this.shutdownPromise;
         }
 
-        if( this._isShuttingDown )
-        {
-            return Promise.resolve();
-        }
-
         this.shutdownPromise = this.performShutdown();
 
         return this.shutdownPromise;

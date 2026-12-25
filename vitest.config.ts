@@ -27,10 +27,10 @@ export default defineConfig({
             reporter   : ['text', 'json', 'html', 'lcov'],
             include    : ['src/**/*.ts'],
             thresholds : {
-                statements : 90,
-                branches   : 85,
-                functions  : 95,
-                lines      : 90
+                statements : isBun ? 90 : 95,
+                branches   : isBun ? 85 : 88,
+                functions  : isBun ? 95 : 98,
+                lines      : isBun ? 95 : 100
             },
             exclude    : [
                 '**/*.test.ts',

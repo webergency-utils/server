@@ -120,7 +120,7 @@ describe( 'createBeforeTransformers', () =>
             {
                 emitWithBeforeFactories(
                     compatProgram,
-                    createBeforeTransformers( compatProgram, undefined, [], dir ),
+                    createBeforeTransformers( compatProgram, undefined, [], dir, { skipStaticDiagnostics : true }),
                     { writeFile : ( _name, data ) => { emitted = data } }
                 );
             });

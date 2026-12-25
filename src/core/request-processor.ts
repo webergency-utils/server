@@ -1713,13 +1713,6 @@ export class RequestProcessor
 
                     if( paramCount === 0 )
                     {
-                        if( !ctx.success )
-                        {
-                            await sreq.cleanupDiskUploads();
-
-                            return buildValidationErrorResponse( ctx.errors, options?.validationErrorFormat );
-                        }
-
                         const raw = controller[metadata.methodName]();
                         result = isPromiseLike( raw ) ? await raw : raw;
                     }

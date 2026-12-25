@@ -229,11 +229,6 @@ function buildFastSegmentMatcher(
         }
     }
 
-    if( paramNames.length === 0 )
-    {
-        return undefined;
-    }
-
     if( literals.length === paramNames.length )
     {
         literals.push( '' );

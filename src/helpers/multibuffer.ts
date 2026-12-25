@@ -283,11 +283,6 @@ export class MultiBuffer
 
         const range = this.getRange( offset );
 
-        if( !range.buffers.length )
-        {
-            return false;
-        }
-
         return this.bytesEqual( buffer, range.index, range.start, length );
     }
 

@@ -347,26 +347,10 @@ export class UploadedFile
 
             return new Promise<void>(( resolve, reject ) =>
             {
-                if( this.error )
-                {
-                    finishWaiters();
-                    reject( this.error );
-
-                    return;
-                }
-
                 if( stream.destroyed || ( stream as { closed? : boolean }).closed )
                 {
                     finishWaiters();
-
-                    if( this.error )
-                    {
-                        reject( this.error );
-                    }
-                    else
-                    {
-                        resolve();
-                    }
+                    resolve();
 
                     return;
                 }

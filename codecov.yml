@@ -14,21 +14,16 @@ comment:
 
 flag_management:
   default_rules:
-    carryforward: true
+    carryforward: false
     statuses:
       - type: project
         target: auto
-
-flags:
-  unit-node:
-    paths:
-      - src
-  unit-bun:
-    paths:
-      - src
-  runtime-node:
-    paths:
-      - src
-  runtime-deno:
-    paths:
-      - src
+  individual_flags:
+    - name: unit-node
+      paths:
+        - src
+      carryforward: true
+    - name: unit-bun
+      paths:
+        - src
+      carryforward: true

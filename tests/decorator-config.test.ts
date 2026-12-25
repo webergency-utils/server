@@ -113,18 +113,20 @@ describe( 'parseExpression', () =>
         expect( parseExpression( firstArgExpression( "'hi'" ).expr, firstArgExpression( "'hi'" ).sourceFile )).toBe( 'hi' );
         expect( parseExpression( firstArgExpression( '`tpl`' ).expr, firstArgExpression( '`tpl`' ).sourceFile )).toBe( 'tpl' );
         expect( parseExpression( firstArgExpression( '42' ).expr, firstArgExpression( '42' ).sourceFile )).toBe( 42 );
+        expect( parseExpression( firstArgExpression( '+7' ).expr, firstArgExpression( '+7' ).sourceFile )).toBe( 7 );
         expect( parseExpression( firstArgExpression( 'true' ).expr, firstArgExpression( 'true' ).sourceFile )).toBe( true );
         expect( parseExpression( firstArgExpression( 'false' ).expr, firstArgExpression( 'false' ).sourceFile )).toBe( false );
         expect( parseExpression( firstArgExpression( 'null' ).expr, firstArgExpression( 'null' ).sourceFile )).toBeNull();
         expect( parseExpression( firstArgExpression( 'undefined' ).expr, firstArgExpression( 'undefined' ).sourceFile )).toBeUndefined();
         expect( parseExpression( firstArgExpression( '[1, "a"]' ).expr, firstArgExpression( '[1, "a"]' ).sourceFile )).toEqual([ 1, 'a' ]);
 
-        const obj = firstArgExpression( '{ a: 1, "b": true, [c]: 2 }' );
+        const obj = firstArgExpression( '{ a: 1, "b": true, [c]: 2, foo }' );
         const parsed = parseExpression( obj.expr, obj.sourceFile );
 
         expect( parsed.a ).toBe( 1 );
         expect( parsed.b ).toBe( true );
         expect( parsed.c || parsed['[c]'] || Object.values( parsed ).some( v => v === 2 )).toBeTruthy();
+        expect( parsed.foo ).toEqual({ __raw_code__ : 'foo' });
 
         const raw = firstArgExpression( 'Date.now()' );
         expect( parseExpression( raw.expr, raw.sourceFile )).toEqual({ __raw_code__ : 'Date.now()' });

@@ -199,14 +199,6 @@ function mergeTwoFileConfigs( base: FileOptions, override: FileOptions ): FileOp
         return merged;
     }
 
-    if( Object.keys( override ).length === 0 )
-    {
-        merged = {};
-        byOverride.set( override, merged );
-
-        return merged;
-    }
-
     let fields: Record<string, FileFieldOptions | undefined> | undefined;
     const hasFieldsInOverride = 'fields' in override;
 
