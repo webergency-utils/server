@@ -126,18 +126,6 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
                 'dir'
             );
 
-            const tsPkg = JSON.parse( fs.readFileSync( path.join( root, 'node_modules/typescript/package.json' ), 'utf8' )) as { version : string };
-            const isTs7 = Number( tsPkg.version.split( '.' )[0]) >= 7;
-            const paths: Record<string, string[]> = {};
-
-            if( isTs7 )
-            {
-                const ts6Dir = path.join( root, 'node_modules/@typescript/typescript6' );
-                fs.mkdirSync( path.join( tmpDir, 'node_modules/@typescript' ), { recursive : true });
-                fs.symlinkSync( ts6Dir, path.join( tmpDir, 'node_modules/@typescript/typescript6' ), 'dir' );
-                paths.typescript = [ './node_modules/@typescript/typescript6/lib/typescript.d.ts' ];
-            }
-
             fs.writeFileSync(
                 path.join( tmpDir, 'tsconfig.json' ),
                 JSON.stringify({
@@ -149,8 +137,7 @@ describe.skipIf( !hasDist )( 'Built ESM and CJS dual artifacts', () =>
                         strict           : true,
                         noEmit           : true,
                         skipLibCheck     : false,
-                        types            : [ 'node' ],
-                        ...( Object.keys( paths ).length > 0 ? { paths } : {})
+                        types            : [ 'node' ]
                     },
                     include : [ 'consumer-cjs.cts', 'consumer-esm.mts' ]
                 }, null, 4 )

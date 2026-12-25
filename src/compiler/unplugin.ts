@@ -16,18 +16,31 @@ import {
 import typecheckerTransformer, { collectStaticConstraintDiagnostics } from '@webergency-utils/typechecker/transformer';
 import {
     buildDirectSourceMap,
-    composeSourceMaps,
+    composeSourceMaps as tcComposeSourceMaps,
     composeTranspiledSourceMap,
     formatStaticDiagnostic,
-    shouldTransformFile,
-    type SourceMapV3,
-    type TransformOutput
+    shouldTransformFile
 } from '@webergency-utils/typechecker/unplugin';
 import { flattenDiagnosticMessage } from './compat.js';
 import compilerPlugin from './plugin.js';
 
-export type { SourceMapV3, TransformOutput };
-export { composeSourceMaps };
+export interface SourceMapV3
+{
+    version        : 3
+    file           : string
+    sources        : string[]
+    sourcesContent : string[]
+    names          : string[]
+    mappings       : string
+}
+
+export interface TransformOutput
+{
+    code : string
+    map? : any
+}
+
+export const composeSourceMaps: ( outerMap: SourceMapV3, innerMap: SourceMapV3 ) => SourceMapV3 = tcComposeSourceMaps;
 
 export interface ServerBundlerOptions
 {
