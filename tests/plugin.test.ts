@@ -464,6 +464,31 @@ describe( 'TypeScript Compiler Plugin Transformer', () =>
         expect( compiled ).toContain( 'sse: true' );
     });
 
+    it( 'should emit server prepends after earlier hoisted __val_ declarations to avoid TDZ errors', () =>
+    {
+        const code = `
+      import { Controller, Get } from '../decorators.js';
+      const __val_early_leaf = () => true;
+
+      @Controller('/tdz')
+      export class TdzController {
+        @Get()
+        ping(): { ok: boolean } { return { ok: true } }
+      }
+    `;
+
+        const compiled = compileAndTransform( code );
+        const earlyAt = compiled.indexOf( 'const __val_early_leaf =' );
+        const serverValAt = compiled.indexOf( 'returnTypeValidator: ' );
+
+        expect( earlyAt ).toBeGreaterThan( -1 );
+        expect( serverValAt ).toBeGreaterThan( earlyAt );
+
+        const match = compiled.match( /const (__val_[0-9a-f]+) =/ );
+        expect( match ).not.toBeNull();
+        expect( compiled.indexOf( match![0])).toBeGreaterThan( earlyAt );
+    });
+
     it( 'should hash a shared type once per program and keep unrelated validators out of a file', () =>
     {
         const shared = `

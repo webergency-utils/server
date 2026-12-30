@@ -87,6 +87,17 @@ describe( 'readTsPatchPlugins', () =>
         // Assert
         expect( result ).toEqual( plugins );
     });
+
+    it( 'should ignore entries without a non-empty transform string (e.g. TS 7.1 stripped plugins)', () =>
+    {
+        // Arrange
+        const stripped = [{ name : '' }, { name : '@webergency-utils/typechecker/plugin' }, { transform : '' }, null, 'bad' ];
+        const mixed = [{ name : '' }, { transform : TYPECHECKER_TRANSFORM }];
+
+        // Act & Assert
+        expect( readTsPatchPlugins({ plugins : stripped })).toEqual([]);
+        expect( readTsPatchPlugins({ plugins : mixed })).toEqual([{ transform : TYPECHECKER_TRANSFORM }]);
+    });
 });
 
 describe( 'createBeforeTransformers', () =>

@@ -510,7 +510,12 @@ export default function compilerPlugin( program: any, pluginConfig?: unknown, ex
             const prepends = emitLocalPrepends( registry, needed, transformedSourceFile.statements, cjsCompat );
             const appends = metadataAppends( registry, sourceFile.fileName, fileEndpoints );
 
-            const mergedStatements = [...prepends, ...transformedSourceFile.statements];
+            const prependIndex = findAfterLeadingDeclarations( transformedSourceFile.statements );
+            const mergedStatements = [
+                ...transformedSourceFile.statements.slice( 0, prependIndex ),
+                ...prepends,
+                ...transformedSourceFile.statements.slice( prependIndex )
+            ];
             const insertIndex = findInsertionIndex( mergedStatements );
 
             const finalStatements = [
@@ -524,73 +529,65 @@ export default function compilerPlugin( program: any, pluginConfig?: unknown, ex
     };
 }
 
-/** Metadata assignments go after the last class declaration but before runtime statements. */
-function findInsertionIndex( statements: readonly any[]): number 
+function isHoistedVariableStatement( s: any ): boolean
 {
-    let lastClassIndex = -1;
+    if( !isVariableStatement( s )){ return false }
 
-    for( let i = 0; i < statements.length; i++ ) 
+    for( const decl of s.declarationList.declarations )
     {
-        if( isClassDeclaration( statements[i])) 
+        if( isIdentifier( decl.name ))
         {
-            lastClassIndex = i;
+            if( !isHoistedIdentName( decl.name.text )){ return false }
+        }
+        else if( decl.name.kind === SyntaxKind.ObjectBindingPattern && decl.name.elements.length > 0 )
+        {
+            const allTcBindings = decl.name.elements.every(
+                ( el: any ) => !isOmittedExpression( el ) && isIdentifier( el.name ) && el.name.text.startsWith( '__tc_' )
+            );
+
+            if( !allTcBindings ){ return false }
+        }
+        else
+        {
+            return false;
         }
     }
 
-    const startIndex = lastClassIndex !== -1 ? lastClassIndex + 1 : 0;
+    return true;
+}
 
-    for( let i = startIndex; i < statements.length; i++ ) 
+/** Finds the first statement at or after startIndex that is not a leading import, type declaration, or hoisted validator. */
+function findAfterLeadingDeclarations( statements: readonly any[], startIndex = 0 ): number
+{
+    for( let i = startIndex; i < statements.length; i++ )
     {
         const s = statements[i];
 
-        if( isImportDeclaration( s ) || isInterfaceDeclaration( s ) || isTypeAliasDeclaration( s )) 
+        if( isImportDeclaration( s ) || isInterfaceDeclaration( s ) || isTypeAliasDeclaration( s ) || isHoistedVariableStatement( s ))
         {
             continue;
-        }
-
-        if( isVariableStatement( s )) 
-        {
-            let isPrependedVar = true;
-
-            for( const decl of s.declarationList.declarations ) 
-            {
-                if( isIdentifier( decl.name )) 
-                {
-                    if( !isHoistedIdentName( decl.name.text )) 
-                    {
-                        isPrependedVar = false;
-                        break;
-                    }
-                }
-                else if( decl.name.kind === SyntaxKind.ObjectBindingPattern && decl.name.elements.length > 0 )
-                {
-                    const allTcBindings = decl.name.elements.every(
-                        ( el: any ) => !isOmittedExpression( el ) && isIdentifier( el.name ) && el.name.text.startsWith( '__tc_' )
-                    );
-
-                    if( !allTcBindings )
-                    {
-                        isPrependedVar = false;
-                        break;
-                    }
-                }
-                else 
-                {
-                    isPrependedVar = false;
-                    break;
-                }
-            }
-
-            if( isPrependedVar ) 
-            {
-                continue;
-            }
         }
 
         return i;
     }
 
     return statements.length;
+}
+
+/** Metadata assignments go after the last class declaration but before runtime statements. */
+function findInsertionIndex( statements: readonly any[]): number
+{
+    let lastClassIndex = -1;
+
+    for( let i = 0; i < statements.length; i++ )
+    {
+        if( isClassDeclaration( statements[i]))
+        {
+            lastClassIndex = i;
+        }
+    }
+
+    return findAfterLeadingDeclarations( statements, lastClassIndex !== -1 ? lastClassIndex + 1 : 0 );
 }
 
 function isHoistedIdentName( text: string ): boolean

@@ -112,5 +112,10 @@ export function readTsPatchPlugins( compilerOptions: unknown ): TsPatchPlugin[]
 
     if( !Array.isArray( plugins )){ return [] }
 
-    return plugins.filter(( p ): p is TsPatchPlugin => !!p && typeof p === 'object' );
+    return plugins.filter(( p ): p is TsPatchPlugin =>
+        !!p
+        && typeof p === 'object'
+        && typeof ( p as TsPatchPlugin ).transform === 'string'
+        && ( p as TsPatchPlugin ).transform!.length > 0
+    );
 }
